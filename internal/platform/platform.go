@@ -18,6 +18,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -224,29 +225,94 @@ func (m *Manager) AppIdentity(ctx context.Context) (identity, challenge, evidenc
 	if m == nil {
 		return "", "", "", fmt.Errorf("platform: not running on the platform")
 	}
+	ch := make([]byte, 32)
+	binary.BigEndian.PutUint64(ch[:8], uint64(time.Now().Unix()))
+	if _, err := rand.Read(ch[8:]); err != nil {
+		return "", "", "", err
+	}
+	certDER, quote, err := m.keylessIdentity(ctx, ch)
+	if errors.Is(err, errNoKeylessRoute) {
+		certDER, quote, err = m.legacyIdentity(ctx, ch)
+	}
+	if err != nil {
+		return "", "", "", err
+	}
+	return base64.StdEncoding.EncodeToString(certDER),
+		base64.StdEncoding.EncodeToString(ch),
+		base64.StdEncoding.EncodeToString(quote), nil
+}
+
+// errNoKeylessRoute marks a runtime that predates the key-free identity route
+// (before Enclave OS Virtual tdx-v0.2.157).
+var errNoKeylessRoute = errors.New("platform: the runtime has no key-free identity route")
+
+// keylessIdentity asks the manager for the identity certificate and a quote
+// over its key, the challenge and the header-identity context, without the
+// key: the manager keeps it, so no one can make a certificate for that key
+// claiming another app.
+func (m *Manager) keylessIdentity(ctx context.Context, ch []byte) (certDER, quote []byte, err error) {
+	raw, err := json.Marshal(map[string]any{"v": 2, "challenge": base64.RawURLEncoding.EncodeToString(ch)})
+	if err != nil {
+		return nil, nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.baseURL+"/api/v1/egress-header-identity", bytes.NewReader(raw))
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+m.token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return nil, nil, fmt.Errorf("platform: egress-header-identity: %w", err)
+	}
+	defer resp.Body.Close()
+	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+		return nil, nil, errNoKeylessRoute
+	}
+	if resp.StatusCode/100 != 2 {
+		return nil, nil, fmt.Errorf("platform: egress-header-identity: %d %s", resp.StatusCode, strings.TrimSpace(string(answer)))
+	}
+	var out struct {
+		CertPEM string `json:"cert_pem"`
+		Quote   string `json:"quote"`
+	}
+	if err := json.Unmarshal(answer, &out); err != nil {
+		return nil, nil, fmt.Errorf("platform: egress-header-identity: %w", err)
+	}
+	blk, _ := pem.Decode([]byte(out.CertPEM))
+	if blk == nil || blk.Type != "CERTIFICATE" {
+		return nil, nil, fmt.Errorf("platform: egress-header-identity returned no certificate")
+	}
+	quote, err = base64.RawURLEncoding.DecodeString(strings.TrimRight(out.Quote, "="))
+	if err != nil || len(quote) == 0 {
+		return nil, nil, fmt.Errorf("platform: the quote is not base64url")
+	}
+	return blk.Bytes, quote, nil
+}
+
+// legacyIdentity is the flow of runtimes before the key-free route: the
+// identity with its key, then a quote for that key. It goes once every host
+// runs tdx-v0.2.157 or later.
+func (m *Manager) legacyIdentity(ctx context.Context, ch []byte) (certDER, quote []byte, err error) {
 	var leaf struct {
 		CertPEM string `json:"cert_pem"`
 		KeyPEM  string `json:"key_pem"`
 	}
 	if err := m.post(ctx, "/api/v1/egress-identity", map[string]any{"v": 2}, &leaf); err != nil {
-		return "", "", "", err
+		return nil, nil, err
 	}
 	pair, err := tls.X509KeyPair([]byte(leaf.CertPEM), []byte(leaf.KeyPEM))
 	if err != nil {
-		return "", "", "", fmt.Errorf("platform: identity leaf: %w", err)
+		return nil, nil, fmt.Errorf("platform: identity leaf: %w", err)
 	}
 	cert, err := x509.ParseCertificate(pair.Certificate[0])
 	if err != nil {
-		return "", "", "", fmt.Errorf("platform: identity leaf: %w", err)
+		return nil, nil, fmt.Errorf("platform: identity leaf: %w", err)
 	}
 	spki, err := x509.MarshalPKIXPublicKey(cert.PublicKey)
 	if err != nil {
-		return "", "", "", err
-	}
-	ch := make([]byte, 32)
-	binary.BigEndian.PutUint64(ch[:8], uint64(time.Now().Unix()))
-	if _, err := rand.Read(ch[8:]); err != nil {
-		return "", "", "", err
+		return nil, nil, err
 	}
 	spkiHash := sha256.Sum256(spki)
 	var quoted struct {
@@ -258,15 +324,13 @@ func (m *Manager) AppIdentity(ctx context.Context) (identity, challenge, evidenc
 		"context":     base64.RawURLEncoding.EncodeToString(ch),
 		"hctx":        base64.RawURLEncoding.EncodeToString(headerIdentityContext[:]),
 	}, &quoted); err != nil {
-		return "", "", "", err
+		return nil, nil, err
 	}
-	quote, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(quoted.Quote, "="))
+	quote, err = base64.RawURLEncoding.DecodeString(strings.TrimRight(quoted.Quote, "="))
 	if err != nil {
-		return "", "", "", fmt.Errorf("platform: the quote is not base64url")
+		return nil, nil, fmt.Errorf("platform: the quote is not base64url")
 	}
-	return base64.StdEncoding.EncodeToString(pair.Certificate[0]),
-		base64.StdEncoding.EncodeToString(ch),
-		base64.StdEncoding.EncodeToString(quote), nil
+	return pair.Certificate[0], quote, nil
 }
 
 func (m *Manager) post(ctx context.Context, path string, body, into any) error {
