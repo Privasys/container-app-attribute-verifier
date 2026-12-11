@@ -310,11 +310,9 @@ func (m *Manager) legacyIdentity(ctx context.Context, ch []byte) (certDER, quote
 	if err != nil {
 		return nil, nil, fmt.Errorf("platform: identity leaf: %w", err)
 	}
-	spki, err := x509.MarshalPKIXPublicKey(cert.PublicKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	spkiHash := sha256.Sum256(spki)
+	// Hash the SPKI exactly as the certificate carries it, so any key type
+	// (P-384, a post-quantum key) hashes the same way without being parsed.
+	spkiHash := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
 	var quoted struct {
 		Quote string `json:"quote"`
 	}
