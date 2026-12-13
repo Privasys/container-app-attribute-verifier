@@ -21,6 +21,7 @@ import (
 const (
 	LabelES256    = "privasys-verifier-es256-v1"
 	LabelMLDSA65  = "privasys-verifier-mldsa65-v1"
+	LabelCNonce   = "privasys-verifier-cnonce-v1"
 	maxES256Tries = 255
 )
 
@@ -207,4 +208,17 @@ func (p *Pair) EnvelopeKeys() []envelope.Key {
 		{Alg: envelope.AlgES256, ES256: &p.ES256.Key.PublicKey},
 		{Alg: envelope.AlgMLDSA65, MLDSA: p.MLDSA.Key.PublicKey()},
 	}
+}
+
+// DeriveNonceKey derives the c_nonce HMAC key, kept apart from the signing
+// pair under its own label, so every instance shares it and it survives a
+// lost volume.
+func DeriveNonceKey(mac Mac) ([32]byte, error) {
+	var out [32]byte
+	k, err := expand32(mac, []byte(LabelCNonce))
+	if err != nil {
+		return out, err
+	}
+	copy(out[:], k)
+	return out, nil
 }

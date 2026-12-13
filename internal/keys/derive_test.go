@@ -177,3 +177,18 @@ func TestPairWithoutGateCannotSign(t *testing.T) {
 		t.Fatalf("an open gate refused: %v", err)
 	}
 }
+
+// The c_nonce key vector, recomputed with openssl.
+func TestDeriveNonceKeyVector(t *testing.T) {
+	k, err := DeriveNonceKey(testMac(vectorKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := hex.EncodeToString(k[:]); got != "24d4b2a176cb8ef4f64dbe82e77d09910074175c4d3440d8512db858fd38b685" {
+		t.Fatalf("nonce key %s", got)
+	}
+	p, _ := DerivePair(testMac(vectorKey))
+	if bytes.Equal(k[:], p.MLDSA.Key.Bytes()) {
+		t.Fatal("the nonce key equals the ML-DSA seed")
+	}
+}
