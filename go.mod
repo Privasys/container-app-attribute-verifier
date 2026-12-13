@@ -1,6 +1,6 @@
 module github.com/Privasys/container-app-attribute-verifier
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/Privasys/immutable-ledger v1.0.0
