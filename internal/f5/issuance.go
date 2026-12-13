@@ -115,7 +115,8 @@ func Build(d Deps) (*server.Issuance, error) {
 	}
 	att := &keyattest.Attestor{
 		Android: &keyattest.Android{Roots: keyattest.GoogleRoots(), Package: keyattest.WalletPackage,
-			Digests: [][]byte{keyattest.WalletSigningDigest}, Revoked: d.Revoked, Now: now},
+			Digests: [][]byte{keyattest.WalletSigningDigest}, Revoked: d.Revoked, Now: now,
+			CustomOS: keyattest.CustomOSBootKeys()},
 		IOS: &keyattest.IOS{Keys: d.WalletKeys, Now: now, Skew: time.Minute},
 	}
 	is := &oid4vci.Issuer{Iss: d.Issuer, Vct: VCT, Signers: d.Pair.Signers(), Nonces: &oid4vci.Nonces{Key: nk, Now: now},

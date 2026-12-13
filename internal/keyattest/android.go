@@ -61,6 +61,7 @@ const (
 	levelTEE        = 1
 	levelStrongBox  = 2
 	bootVerified    = 0
+	bootSelfSigned  = 1
 	tagNoAuth       = 503
 	tagUserAuthType = 504
 	tagAuthTimeout  = 505
@@ -82,6 +83,10 @@ type Android struct {
 	Digests [][]byte
 	Revoked Revocations
 	Now     func() time.Time
+	// CustomOS lists the verified boot keys of custom operating systems
+	// accepted on a locked bootloader (see custom_os.go). Empty accepts
+	// only the maker's own verified software.
+	CustomOS [][]byte
 }
 
 type keyDescription struct {
@@ -216,7 +221,8 @@ func (a *Android) Check(key oid4vci.HolderKey, nonce string, chainB64 []string) 
 		return fmt.Errorf("android: the key's authentication validity must be 1 to %d seconds", MaxAuthTimeout)
 	}
 
-	// A locked bootloader running verified software.
+	// A locked bootloader running verified software: the maker's own, or a
+	// custom OS whose verified boot key is on the accepted list.
 	rv, ok := hw[tagRootOfTrust]
 	if !ok {
 		return errors.New("android: no hardware root of trust")
@@ -225,8 +231,17 @@ func (a *Android) Check(key oid4vci.HolderKey, nonce string, chainB64 []string) 
 	if _, err := asn1.Unmarshal(rv, &rot); err != nil {
 		return errors.New("android: the root of trust does not parse")
 	}
-	if !rot.DeviceLocked || rot.VerifiedBootState != bootVerified {
-		return errors.New("android: the device is unlocked or not running verified software")
+	if !rot.DeviceLocked {
+		return errors.New("android: the bootloader is unlocked")
+	}
+	switch rot.VerifiedBootState {
+	case bootVerified:
+	case bootSelfSigned:
+		if !a.customOS(rot.VerifiedBootKey) {
+			return errors.New("android: the custom OS is not on the accepted list")
+		}
+	default:
+		return errors.New("android: the device is not running verified software")
 	}
 
 	// The key belongs to our wallet, signed with our key. The application
@@ -287,6 +302,18 @@ func unmarshalInt(der []byte, v *int64) error {
 func anyEqual(d []byte, set [][]byte) bool {
 	for _, s := range set {
 		if bytes.Equal(d, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Android) customOS(bootKey []byte) bool {
+	if len(bootKey) != sha256.Size {
+		return false
+	}
+	for _, k := range a.CustomOS {
+		if bytes.Equal(k, bootKey) {
 			return true
 		}
 	}

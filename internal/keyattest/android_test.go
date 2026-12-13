@@ -46,6 +46,7 @@ type leafSpec struct {
 	timeout        int64 // 0 omits it
 	locked         bool
 	bootState      int
+	bootKey        []byte // nil sends 32 zero bytes
 	pkg            string
 	digest         []byte
 	twoDescription bool
@@ -93,7 +94,7 @@ func keyDescriptionDER(s leafSpec) []byte {
 		Locked bool
 		State  asn1.Enumerated
 		Hash   []byte
-	}{make([]byte, 32), s.locked, asn1.Enumerated(s.bootState), make([]byte, 32)}))
+	}{bootKeyOr(s.bootKey), s.locked, asn1.Enumerated(s.bootState), make([]byte, 32)}))
 	app, _ := asn1.Marshal(struct {
 		P []packageInfo `asn1:"set"`
 		D [][]byte      `asn1:"set"`
@@ -314,5 +315,73 @@ func TestStatusRunAlertsWhenStale(t *testing.T) {
 	bad.Run(ctx, time.Hour, func(e error) { alerts = append(alerts, e) })
 	if len(alerts) != 1 {
 		t.Fatalf("no alert with no copy: %v", alerts)
+	}
+}
+
+func bootKeyOr(k []byte) []byte {
+	if k == nil {
+		return make([]byte, 32)
+	}
+	return k
+}
+
+// Option (b): a locked bootloader running a custom OS passes only when its
+// verified boot key is on the list; unlocked or unverified never passes.
+func TestAndroidCustomOS(t *testing.T) {
+	ca := newCA(t)
+	hk, pub := ecHolder()
+	listed := CustomOSBootKeys()[0]
+	unlisted := make([]byte, 32)
+	unlisted[0] = 1
+	cases := []struct {
+		name   string
+		bend   func(*leafSpec)
+		accept bool
+	}{
+		{"listed custom OS, locked", func(s *leafSpec) { s.bootState = 1; s.bootKey = listed }, true},
+		{"unlisted custom OS, locked", func(s *leafSpec) { s.bootState = 1; s.bootKey = unlisted }, false},
+		{"listed custom OS, unlocked", func(s *leafSpec) { s.bootState = 1; s.bootKey = listed; s.locked = false }, false},
+		{"listed key, unverified boot", func(s *leafSpec) { s.bootState = 2; s.bootKey = listed }, false},
+		{"listed key, failed boot", func(s *leafSpec) { s.bootState = 3; s.bootKey = listed }, false},
+		{"short boot key", func(s *leafSpec) { s.bootState = 1; s.bootKey = listed[:16] }, false},
+		{"maker OS, any key", func(s *leafSpec) { s.bootState = 0; s.bootKey = unlisted }, true},
+	}
+	for _, c := range cases {
+		s := goodSpec("n")
+		c.bend(&s)
+		a := ca.android(fakeRevocations{})
+		a.CustomOS = CustomOSBootKeys()
+		err := a.Check(hk, "n", ca.chain(t, pub, s))
+		if (err == nil) != c.accept {
+			t.Errorf("%s: err %v, want accept %v", c.name, err, c.accept)
+		}
+	}
+	// With no list, even a listed GrapheneOS key is refused.
+	s := goodSpec("n")
+	s.bootState, s.bootKey = 1, listed
+	if err := ca.android(fakeRevocations{}).Check(hk, "n", ca.chain(t, pub, s)); err == nil {
+		t.Error("a custom OS accepted with no list")
+	}
+}
+
+// The compiled list is pinned: GrapheneOS's signed attestation.json of
+// 2026-12-09 (25 keys). Changing it is a release Security reviews.
+func TestCustomOSListPinned(t *testing.T) {
+	keys := CustomOSBootKeys()
+	if len(keys) != 25 {
+		t.Fatalf("%d keys", len(keys))
+	}
+	h := sha256.New()
+	seen := map[string]bool{}
+	for _, k := range keys {
+		if len(k) != 32 || seen[string(k)] {
+			t.Fatalf("bad or duplicate key %x", k)
+		}
+		seen[string(k)] = true
+		h.Write(k)
+	}
+	t.Logf("list digest %x", h.Sum(nil))
+	if got := hex.EncodeToString(h.Sum(nil)); got != customOSListDigest {
+		t.Errorf("custom OS list changed: %s", got)
 	}
 }
