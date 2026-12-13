@@ -1,0 +1,89 @@
+// Copyright (c) Privasys. All rights reserved.
+// Licensed under the GNU Affero General Public License v3.0. See LICENSE.
+
+package oid4vci
+
+import (
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/Privasys/container-app-attribute-verifier/internal/jose"
+	"github.com/Privasys/container-app-attribute-verifier/internal/sdjwt"
+)
+
+// TypCredential is the credential's JOSE typ (SD-JWT VC).
+const TypCredential = "dc+sd-jwt"
+
+// Attribute is one attribute a source check established.
+type Attribute struct {
+	Value  any    `json:"value"`
+	Method string `json:"method"`
+	Source string `json:"source"`
+}
+
+// Spec is everything one credential states.
+type Spec struct {
+	Iss         string
+	Vct         string
+	Holder      HolderKey
+	Attributes  map[string]Attribute
+	Measurement string
+	// Expiry is the shortest lifetime of the attributes carried, already
+	// capped by any document's own expiry (F5 decision 8).
+	Expiry    time.Time
+	StatusIdx int
+	StatusURI string
+	Now       time.Time
+}
+
+// day floors t to midnight UTC, so every credential issued that day carries
+// the same iat, and an expiry cannot tell copies apart.
+func day(t time.Time) int64 {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC).Unix()
+}
+
+// Build issues one credential (F5 section 3): every attribute selectively
+// disclosable with a fresh salt, the holder key in cnf, iat and exp rounded
+// to the day, the status list reference, and nothing else: no sub, no jti,
+// no proof reference, no exact time, no device or wallet identifier.
+func Build(s Spec, signers []jose.RawSigner) (*jose.General, error) {
+	if s.Iss == "" || s.Vct == "" || len(s.Attributes) == 0 || s.StatusURI == "" || s.StatusIdx < 0 {
+		return nil, errors.New("oid4vci: incomplete credential")
+	}
+	iat := day(s.Now)
+	exp := day(s.Expiry)
+	if exp <= s.Now.Unix() {
+		return nil, errors.New("oid4vci: the credential would already be expired")
+	}
+	jwkRaw, err := json.Marshal(s.Holder.JWK)
+	if err != nil {
+		return nil, err
+	}
+	var jwk map[string]any
+	if err := json.Unmarshal(jwkRaw, &jwk); err != nil {
+		return nil, err
+	}
+	plain := map[string]any{
+		"iss": s.Iss,
+		"vct": s.Vct,
+		"iat": iat,
+		"exp": exp,
+		"cnf": map[string]any{"jwk": jwk},
+		"status": map[string]any{"status_list": map[string]any{
+			"idx": s.StatusIdx, "uri": s.StatusURI,
+		}},
+	}
+	if s.Measurement != "" {
+		plain["measurement"] = s.Measurement
+	}
+	selective := map[string]any{}
+	for name, a := range s.Attributes {
+		if a.Method == "" || a.Source == "" {
+			return nil, errors.New("oid4vci: an attribute without method or source")
+		}
+		selective[name] = map[string]any{"value": a.Value, "method": a.Method, "source": a.Source}
+	}
+	return sdjwt.Issue(TypCredential, plain, selective, signers)
+}
