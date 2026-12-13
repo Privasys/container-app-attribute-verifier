@@ -40,9 +40,13 @@ const (
 	Typ = "statuslist+jwt"
 	// MediaType is what the list is served as.
 	MediaType = "application/statuslist+jwt"
-	// TTL is how long a relying party may cache the list: the documented
-	// revocation delay.
+	// TTL is how long a relying party may cache the list.
 	TTL = time.Hour
+	// Validity is each token's lifetime (exp - iat). An older, unexpired list
+	// can be replayed by the host or a CDN, so a revocation takes effect only
+	// once every older list has expired: the documented revocation delay is
+	// up to Validity, not TTL.
+	Validity = 2 * time.Hour
 )
 
 // ErrFull is Allocate's error once half the list is used.
@@ -153,8 +157,8 @@ type Payload struct {
 	} `json:"status_list"`
 }
 
-// Token signs the current list as a compact JWT valid for validity.
-func (l *List) Token(s jose.RawSigner, now time.Time, validity time.Duration) (string, error) {
+// Token signs the current list as a compact JWT valid for Validity.
+func (l *List) Token(s jose.RawSigner, now time.Time) (string, error) {
 	l.mu.Lock()
 	bits := append([]byte(nil), l.revoked...)
 	l.mu.Unlock()
@@ -162,7 +166,7 @@ func (l *List) Token(s jose.RawSigner, now time.Time, validity time.Duration) (s
 	if err != nil {
 		return "", err
 	}
-	p := Payload{Sub: l.uri, Iat: now.Unix(), Exp: now.Add(validity).Unix(), TTL: int64(TTL / time.Second)}
+	p := Payload{Sub: l.uri, Iat: now.Unix(), Exp: now.Add(Validity).Unix(), TTL: int64(TTL / time.Second)}
 	p.StatusList.Bits = 1
 	p.StatusList.Lst = lst
 	return jose.SignCompact(s, Typ, p)

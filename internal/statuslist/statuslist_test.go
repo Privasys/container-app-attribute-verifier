@@ -58,7 +58,7 @@ func TestAllocateRevokeCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Unix(1_800_000_000, 0)
-	tok, err := l.Token(es{k}, now, 2*time.Hour)
+	tok, err := l.Token(es{k}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +68,9 @@ func TestAllocateRevokeCheck(t *testing.T) {
 	}
 	var pl Payload
 	p.Claims(&pl)
+	if pl.Exp-pl.Iat != 7200 {
+		t.Fatalf("the list is valid for %d s, want 7200", pl.Exp-pl.Iat)
+	}
 	if pl.TTL != 3600 || pl.StatusList.Bits != 1 {
 		t.Fatalf("payload %+v", pl)
 	}
@@ -89,13 +92,13 @@ func TestCheckRefusals(t *testing.T) {
 	other, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	l, _ := New("https://verifier.privasys.org/status/1")
 	now := time.Unix(1_800_000_000, 0)
-	tok, _ := l.Token(es{k}, now, time.Hour)
+	tok, _ := l.Token(es{k}, now)
 	cases := map[string]func() (bool, error){
 		"another key": func() (bool, error) { return Check(tok, &other.PublicKey, l.URI(), 0, now, time.Minute) },
 		"another list": func() (bool, error) {
 			return Check(tok, &k.PublicKey, "https://verifier.privasys.org/status/2", 0, now, time.Minute)
 		},
-		"expired":           func() (bool, error) { return Check(tok, &k.PublicKey, l.URI(), 0, now.Add(2*time.Hour), time.Minute) },
+		"expired":           func() (bool, error) { return Check(tok, &k.PublicKey, l.URI(), 0, now.Add(3*time.Hour), time.Minute) },
 		"issued in future":  func() (bool, error) { return Check(tok, &k.PublicKey, l.URI(), 0, now.Add(-time.Hour), time.Minute) },
 		"index out of list": func() (bool, error) { return Check(tok, &k.PublicKey, l.URI(), Size, now, time.Minute) },
 		"negative index":    func() (bool, error) { return Check(tok, &k.PublicKey, l.URI(), -1, now, time.Minute) },
