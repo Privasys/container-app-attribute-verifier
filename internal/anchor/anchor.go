@@ -22,6 +22,13 @@ type Blobs interface {
 // repair path runs. It is distinct from a compare-and-set mismatch.
 var ErrConflict = errors.New("anchor: the vault members disagree on the anchored state")
 
+// ErrUnsynced is the vault's answer when too few members hold a synced
+// anchor (all of them restarted at once). It is always returned wrapped
+// together with ErrConflict, so every caller fails closed and alerts the
+// same way; only an operator-confirmed repair from the latest published
+// checkpoint clears it.
+var ErrUnsynced = errors.New("anchor: too few vault members hold a synced anchor")
+
 // ErrMismatch is a compare-and-set refusal: the anchor is not at the
 // version and hash the caller started from.
 var ErrMismatch = errors.New("anchor: the anchor is not where the caller started from")
