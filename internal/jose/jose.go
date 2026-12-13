@@ -132,6 +132,9 @@ func (k JWK) Thumbprint() (string, error) {
 		m = map[string]string{"crv": k.Crv, "kty": k.Kty, "x": k.X, "y": k.Y}
 	case "RSA":
 		m = map[string]string{"e": k.E, "kty": k.Kty, "n": k.N}
+	case "AKP":
+		// RFC 9964: the required members are alg, kty and pub.
+		m = map[string]string{"alg": k.Alg, "kty": k.Kty, "pub": k.Pub}
 	default:
 		return "", fmt.Errorf("jose: key type %q is not supported", k.Kty)
 	}
