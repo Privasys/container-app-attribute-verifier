@@ -41,9 +41,8 @@ func spec(h HolderKey, idx int) Spec {
 			"email":          {Value: "a@example.org", Method: "proven", Source: "google"},
 			"email_verified": {Value: true, Method: "proven", Source: "google"},
 		},
-		Measurement: "abc123",
-		Expiry:      now.Add(400 * 24 * time.Hour),
-		StatusIdx:   idx, StatusURI: "https://verifier.privasys.org/status/1",
+		Lifetime:  400 * 24 * time.Hour,
+		StatusIdx: idx, StatusURI: "https://verifier.privasys.org/status/1",
 		Now: now.Add(13*time.Hour + 17*time.Minute + 3*time.Second),
 	}
 }
@@ -73,7 +72,7 @@ func TestBuildVerifies(t *testing.T) {
 	if len(c.Disclosed) != 2 {
 		t.Fatalf("disclosed %v", c.Disclosed)
 	}
-	for _, forbidden := range []string{"sub", "jti", "proof", "nbf", "device", "wallet"} {
+	for _, forbidden := range []string{"sub", "jti", "proof", "nbf", "device", "wallet", "measurement"} {
 		if _, ok := c.Claims[forbidden]; ok {
 			t.Errorf("the credential carries %q", forbidden)
 		}
@@ -82,8 +81,8 @@ func TestBuildVerifies(t *testing.T) {
 	if iat := int64(m["iat"].(float64)); iat%86400 != 0 {
 		t.Errorf("iat %d is not rounded to the day", iat)
 	}
-	if exp := int64(m["exp"].(float64)); exp%86400 != 0 {
-		t.Errorf("exp %d is not rounded to the day", exp)
+	if exp := time.Unix(int64(m["exp"].(float64)), 0).UTC(); exp.Day() != 1 || exp.Hour() != 0 {
+		t.Errorf("exp %v is not the first of a month", exp)
 	}
 }
 
@@ -96,7 +95,7 @@ func TestTwoCredentialsAreUnlinkable(t *testing.T) {
 	ga, _ := Build(spec(HolderKey{JWK: a.jwk, Alg: a.alg}, 11), p.Signers())
 	gb, _ := Build(spec(HolderKey{JWK: b.jwk, Alg: b.alg}, 90210), p.Signers())
 	pa, pb := payloadOf(t, ga), payloadOf(t, gb)
-	shared := map[string]bool{"vct": true, "iss": true, "iat": true, "exp": true, "_sd_alg": true, "measurement": true}
+	shared := map[string]bool{"vct": true, "iss": true, "iat": true, "exp": true, "_sd_alg": true}
 	for k, va := range pa {
 		vb, ok := pb[k]
 		if !ok {
@@ -135,14 +134,50 @@ func TestBuildRefusals(t *testing.T) {
 	ph := ecPhone()
 	h := HolderKey{JWK: ph.jwk, Alg: ph.alg}
 	expired := spec(h, 1)
-	expired.Expiry = expired.Now.Add(time.Hour) // rounds down below now
+	expired.DocExpiry = expired.Now.Add(time.Hour) // rounds down below now
 	noMethod := spec(h, 1)
 	noMethod.Attributes = map[string]Attribute{"email": {Value: "a@b", Source: "google"}}
 	noStatus := spec(h, 1)
 	noStatus.StatusURI = ""
-	for name, s := range map[string]Spec{"already expired": expired, "no method": noMethod, "no status": noStatus} {
+	noLife := spec(h, 1)
+	noLife.Lifetime = 0
+	for name, s := range map[string]Spec{"already expired": expired, "no method": noMethod, "no status": noStatus, "no lifetime": noLife} {
 		if _, err := Build(s, p.Signers()); err == nil {
 			t.Errorf("%s: built", name)
 		}
+	}
+}
+
+// Security: holders whose documents expire on different days of the same
+// month get the same exp, so the document's expiry cannot link them.
+func TestDocumentExpiryRevealsOnlyItsMonth(t *testing.T) {
+	p := testPair(t)
+	exps := map[float64]bool{}
+	for _, dayOfMonth := range []int{3, 17, 28} {
+		ph := ecPhone()
+		s := spec(HolderKey{JWK: ph.jwk, Alg: ph.alg}, dayOfMonth)
+		s.DocExpiry = time.Date(2031, 5, dayOfMonth, 0, 0, 0, 0, time.UTC)
+		s.Lifetime = 20 * 365 * 24 * time.Hour
+		g, err := Build(s, p.Signers())
+		if err != nil {
+			t.Fatal(err)
+		}
+		exps[payloadOf(t, g)["exp"].(float64)] = true
+	}
+	if len(exps) != 1 {
+		t.Fatalf("documents expiring in the same month gave %d different exp values", len(exps))
+	}
+	for e := range exps {
+		if got := time.Unix(int64(e), 0).UTC(); !got.Equal(time.Date(2031, 5, 1, 0, 0, 0, 0, time.UTC)) {
+			t.Fatalf("exp %v, want 2031-05-01", got)
+		}
+	}
+	// Without a document, exp is a set time after the day's iat (month-floored).
+	ph := ecPhone()
+	s := spec(HolderKey{JWK: ph.jwk, Alg: ph.alg}, 1)
+	g, _ := Build(s, p.Signers())
+	want := month(time.Unix(day(s.Now), 0).Add(s.Lifetime))
+	if int64(payloadOf(t, g)["exp"].(float64)) != want {
+		t.Fatal("exp is not min(iat + lifetime) floored to the month")
 	}
 }

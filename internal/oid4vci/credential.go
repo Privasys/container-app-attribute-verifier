@@ -24,17 +24,25 @@ type Attribute struct {
 
 // Spec is everything one credential states.
 type Spec struct {
-	Iss         string
-	Vct         string
-	Holder      HolderKey
-	Attributes  map[string]Attribute
-	Measurement string
-	// Expiry is the shortest lifetime of the attributes carried, already
-	// capped by any document's own expiry (F5 decision 8).
-	Expiry    time.Time
+	Iss        string
+	Vct        string
+	Holder     HolderKey
+	Attributes map[string]Attribute
+	// Lifetime is the shortest lifetime of the attributes carried (F5
+	// decision 8).
+	Lifetime time.Duration
+	// DocExpiry, if set, is an ID document's own expiry, which caps exp.
+	DocExpiry time.Time
 	StatusIdx int
 	StatusURI string
 	Now       time.Time
+}
+
+// month floors t to the first day of its month, UTC: a document's expiry
+// is close to unique, so exp reveals only its month.
+func month(t time.Time) int64 {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), 1, 0, 0, 0, 0, time.UTC).Unix()
 }
 
 // day floors t to midnight UTC, so every credential issued that day carries
@@ -45,15 +53,24 @@ func day(t time.Time) int64 {
 }
 
 // Build issues one credential (F5 section 3): every attribute selectively
-// disclosable with a fresh salt, the holder key in cnf, iat and exp rounded
-// to the day, the status list reference, and nothing else: no sub, no jti,
-// no proof reference, no exact time, no device or wallet identifier.
+// disclosable with a fresh salt, the holder key in cnf, iat rounded to the
+// day, exp = min(iat + lifetime, document expiry) rounded down to the first
+// of its month, the status list reference, and nothing else: no sub, no
+// jti, no proof reference, no measurement, no exact time, no device or
+// wallet identifier.
 func Build(s Spec, signers []jose.RawSigner) (*jose.General, error) {
 	if s.Iss == "" || s.Vct == "" || len(s.Attributes) == 0 || s.StatusURI == "" || s.StatusIdx < 0 {
 		return nil, errors.New("oid4vci: incomplete credential")
 	}
 	iat := day(s.Now)
-	exp := day(s.Expiry)
+	if s.Lifetime <= 0 {
+		return nil, errors.New("oid4vci: no lifetime")
+	}
+	end := time.Unix(iat, 0).Add(s.Lifetime)
+	if !s.DocExpiry.IsZero() && s.DocExpiry.Before(end) {
+		end = s.DocExpiry
+	}
+	exp := month(end)
 	if exp <= s.Now.Unix() {
 		return nil, errors.New("oid4vci: the credential would already be expired")
 	}
@@ -74,9 +91,6 @@ func Build(s Spec, signers []jose.RawSigner) (*jose.General, error) {
 		"status": map[string]any{"status_list": map[string]any{
 			"idx": s.StatusIdx, "uri": s.StatusURI,
 		}},
-	}
-	if s.Measurement != "" {
-		plain["measurement"] = s.Measurement
 	}
 	selective := map[string]any{}
 	for name, a := range s.Attributes {
