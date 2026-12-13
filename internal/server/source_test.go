@@ -4,7 +4,10 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -82,4 +85,36 @@ func TestAttestAfterCutOffIssuesOneSourceProof(t *testing.T) {
 	if out := h.attest(w, "proof", map[string]any{"proof": "a.b.c"}, 422); out["code"] == "reverify" {
 		t.Fatal("garbage got reverify")
 	}
+}
+
+// After the cut-off there is no /disclose: the route is not registered, and
+// the handler itself refuses if reached.
+func TestNoDiscloseAfterCutOff(t *testing.T) {
+	h := newHarness(t)
+	h.srv.o.Pair = testPair(t)
+	srv := httptestServer(t, h.srv)
+	resp, err := httpPost(srv+"/disclose", map[string]any{"rp_id": "x", "sub": "y", "nonce": "z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp != 404 && resp != 405 {
+		t.Fatalf("/disclose answered %d after the cut-off", resp)
+	}
+	h.post("/disclose", map[string]any{"rp_id": "x", "sub": "y", "nonce": "z", "proof": "a.b.c"}, 410)
+}
+
+func httptestServer(t *testing.T, s *Server) string {
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	return ts.URL
+}
+
+func httpPost(url string, body any) (int, error) {
+	raw, _ := json.Marshal(body)
+	resp, err := http.Post(url, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		return 0, err
+	}
+	resp.Body.Close()
+	return resp.StatusCode, nil
 }

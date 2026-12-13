@@ -218,7 +218,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /challenge", s.gated(s.challenge))
 	mux.HandleFunc("POST /attest", s.gated(s.attest))
 	mux.HandleFunc("POST /mail/start", s.gated(s.mailStart))
-	mux.HandleFunc("POST /disclose", s.gated(s.disclose))
+	// The legacy disclosure path ends at the cut-off (plan section 8):
+	// presentations go through privasys.id with a KB-JWT instead.
+	if s.o.Pair == nil {
+		mux.HandleFunc("POST /disclose", s.gated(s.disclose))
+	}
 	mux.HandleFunc("POST /oid4vci/nonce", s.issuance(s.oidNonce))
 	mux.HandleFunc("POST /oid4vci/credential", s.issuance(s.oidCredential))
 	// Reads answer POST too: the platform's RPC proxy invokes every tool as POST.
@@ -763,6 +767,10 @@ func DiscloseMessage(proofJTI, rpID, sub, nonce string, ts int64) ([]byte, error
 }
 
 func (s *Server) disclose(w http.ResponseWriter, r *http.Request) {
+	if s.o.Pair != nil {
+		writeError(w, http.StatusGone, "disclosures end at the release; present a credential through privasys.id")
+		return
+	}
 	var req discloseRequest
 	if err := decode(w, r, 64<<10, &req); err != nil {
 		writeError(w, 400, err.Error())
