@@ -192,3 +192,18 @@ func TestDeriveNonceKeyVector(t *testing.T) {
 		t.Fatal("the nonce key equals the ML-DSA seed")
 	}
 }
+
+// No label may contain 0x00: that keeps label || 0x00 || counter || 0x01
+// apart from label || 0x01 (signature profile, key-derivation register).
+func TestLabelsHaveNoZeroByte(t *testing.T) {
+	seen := map[string]bool{}
+	for _, l := range []string{LabelES256, LabelMLDSA65, LabelCNonce} {
+		if bytes.IndexByte([]byte(l), 0) >= 0 || l == "" {
+			t.Errorf("label %q holds a zero byte or is empty", l)
+		}
+		if seen[l] {
+			t.Errorf("label %q is used twice", l)
+		}
+		seen[l] = true
+	}
+}
