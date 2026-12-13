@@ -90,6 +90,7 @@ type Server struct {
 	wiaPolicy      wia.Policy
 	statusTokens   statusCache
 	revocations    revokeState
+	statements     statementSet
 
 	mu         sync.RWMutex
 	cfg        *Config

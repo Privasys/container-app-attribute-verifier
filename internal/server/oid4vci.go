@@ -112,6 +112,20 @@ func (s *Server) oidCredential(w http.ResponseWriter, r *http.Request, is *Issua
 		oidError(w, 401, "invalid_request", err.Error())
 		return
 	}
+	// One-shot: only a statement whose device signature verifies is
+	// claimed, so no one else can fill the set; it is kept only once
+	// credentials are issued.
+	stmt, fresh := s.statements.reserve(msg, now)
+	if !fresh {
+		oidError(w, 400, "invalid_request", "this credential request was already used; sign a new one")
+		return
+	}
+	issued := false
+	defer func() {
+		if !issued {
+			s.statements.release(stmt)
+		}
+	}()
 	if !holder.Equal(checked.Device, src.Holder.Device) {
 		oidError(w, 403, "credential_request_denied", "the source proof is bound to another device")
 		return
@@ -142,6 +156,7 @@ func (s *Server) oidCredential(w http.ResponseWriter, r *http.Request, is *Issua
 	for i, c := range creds {
 		out[i] = map[string]json.RawMessage{"credential": c}
 	}
+	issued = true
 	writeJSON(w, 200, map[string]any{"credentials": out})
 }
 

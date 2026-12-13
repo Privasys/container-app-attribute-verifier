@@ -12,7 +12,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -303,5 +305,67 @@ func TestCredentialDailyCap(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 403 || resp.Header.Get("Retry-After") == "" {
 		t.Fatalf("over the cap: status %d, Retry-After %q", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+}
+
+// A credential request is one-shot: a replay is refused even though it
+// could only ever issue to the original keys, since it would spend the
+// victim's cap and status indices. A request that failed issued nothing,
+// so its statement is released and an honest retry passes.
+func TestCredentialRequestIsOneShot(t *testing.T) {
+	h := newHarness(t)
+	p := withIssuance(t, h)
+	w := newWallet(t, h.wp)
+	r := newCredReq(t, h, w, sourceFor(t, p, w, 3*365*24*time.Hour), 2)
+
+	// The WIA is outside the device statement: a bad one fails after the
+	// statement is claimed, and must release it.
+	wia := r.body["wia"]
+	r.body["wia"] = "not-a-wia"
+	h.post("/oid4vci/credential", r.body, 401)
+	r.body["wia"] = wia
+	h.post("/oid4vci/credential", r.body, 200)
+	out := h.post("/oid4vci/credential", r.body, 400)
+	if out["error"] != "invalid_request" || !strings.Contains(fmt.Sprint(out["error_description"]), "already used") {
+		t.Fatalf("replay: %v", out)
+	}
+	// A fresh request from the same phone still works.
+	h.post("/oid4vci/credential", newCredReq(t, h, w, sourceFor(t, p, w, 3*365*24*time.Hour), 1).body, 200)
+}
+
+func TestStatementSet(t *testing.T) {
+	var s statementSet
+	now := time.Unix(1_800_000_000, 0)
+	a, b := []byte(`{"op":"credential","proofs":["a"],"source":"x"}`), []byte(`{"op":"credential","proofs":["b"],"source":"x"}`)
+	ha, ok := s.reserve(a, now)
+	if !ok {
+		t.Fatal("first claim refused")
+	}
+	if _, ok := s.reserve(a, now.Add(time.Minute)); ok {
+		t.Fatal("a reserved statement claimed twice")
+	}
+	if _, ok := s.reserve(b, now); !ok {
+		t.Fatal("another statement refused")
+	}
+	s.release(ha)
+	if _, ok := s.reserve(a, now); !ok {
+		t.Fatal("a released statement refused")
+	}
+	if _, ok := s.reserve(a, now.Add(StatementLife-time.Second)); ok {
+		t.Fatal("claimed again inside its life")
+	}
+	if _, ok := s.reserve(a, now.Add(StatementLife)); !ok {
+		t.Fatal("still refused after its life")
+	}
+	// Expired entries are swept, so the set stays bounded.
+	later := now.Add(3 * StatementLife)
+	for i := 0; i < 600; i++ {
+		s.reserve([]byte(fmt.Sprint(i)), now)
+	}
+	for i := 0; i < 256; i++ {
+		s.reserve([]byte(fmt.Sprint("n", i)), later)
+	}
+	if len(s.until) > 300 {
+		t.Fatalf("%d entries kept after their life", len(s.until))
 	}
 }
