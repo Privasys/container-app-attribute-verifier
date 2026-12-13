@@ -19,11 +19,11 @@ type fakeAttest struct {
 	nonces []string
 }
 
-func (f *fakeAttest) Check(k HolderKey, nonce, att string) error {
+func (f *fakeAttest) Check(k HolderKey, nonce string, att json.RawMessage) error {
 	attestMu.Lock()
 	defer attestMu.Unlock()
 	f.nonces = append(f.nonces, nonce)
-	if att == "" {
+	if len(att) == 0 {
 		return errors.New("no attestation")
 	}
 	return f.refuse
@@ -120,7 +120,7 @@ func proofsFor(t *testing.T, is *Issuer, phones ...phone) []ProofWithAttestation
 		c, _ := is.Nonces.New()
 		out = append(out, ProofWithAttestation{
 			JWT:         proof(t, p, nil, map[string]any{"aud": issuer, "iat": now.Unix(), "nonce": c}),
-			Attestation: "att",
+			Attestation: json.RawMessage(`"att"`),
 		})
 	}
 	return out
@@ -195,7 +195,7 @@ func TestIssueRefusalsIssueNothing(t *testing.T) {
 	}
 	att.refuse = nil
 	ps := proofsFor(t, is, ecPhone(), mlPhone())
-	ps[1].Attestation = ""
+	ps[1].Attestation = nil
 	if _, err := is.Issue(source(), ps); err == nil {
 		t.Fatal("a proof without attestation was accepted")
 	}

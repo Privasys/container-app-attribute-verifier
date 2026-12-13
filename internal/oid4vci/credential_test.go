@@ -198,3 +198,24 @@ func TestDocumentExpiringThisMonthIsRefusedClearly(t *testing.T) {
 		t.Fatalf("want ErrDocExpiresThisMonth, got %v", err)
 	}
 }
+
+// A credential never outlives the source proof it came from.
+func TestBuildCappedBySourceProof(t *testing.T) {
+	p := testPair(t)
+	ph := ecPhone()
+	s := spec(HolderKey{JWK: ph.jwk, Alg: ph.alg}, 1)
+	s.Lifetime = 3 * 365 * 24 * time.Hour
+	u := s.Now.UTC()
+	s.NotAfter = time.Date(u.Year(), u.Month()+5, 1, 0, 0, 0, 0, time.UTC)
+	g, err := Build(s, p.Signers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := int64(payloadOf(t, g)["exp"].(float64)); got != s.NotAfter.Unix() {
+		t.Fatalf("exp %d, want the source proof's %d", got, s.NotAfter.Unix())
+	}
+	s.NotAfter = time.Date(u.Year(), u.Month(), 1, 0, 0, 0, 0, time.UTC)
+	if _, err := Build(s, p.Signers()); !errors.Is(err, ErrSourceExpired) {
+		t.Fatalf("source proof ending now: %v", err)
+	}
+}

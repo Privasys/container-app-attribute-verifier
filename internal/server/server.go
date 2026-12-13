@@ -64,6 +64,8 @@ type Options struct {
 	// NoBackgroundRefresh stops configure from fetching key sets on its own
 	// (tests drive the archive themselves).
 	NoBackgroundRefresh bool
+	// Issuance, once set, enables the OpenID4VCI endpoints.
+	Issuance *Issuance
 }
 
 // Server is the verifier.
@@ -77,6 +79,7 @@ type Server struct {
 	mailResend     *ratelimit.Limiter
 	attestLimit    *ratelimit.Limiter
 	discloseLimit  *ratelimit.Limiter
+	issueLimit     *ratelimit.Limiter
 
 	mu         sync.RWMutex
 	cfg        *Config
@@ -99,6 +102,9 @@ func New(o Options) (*Server, error) {
 		mailResend:     &ratelimit.Limiter{Max: 1, Window: time.Minute, Now: o.Now},
 		attestLimit:    &ratelimit.Limiter{Max: 120, Window: time.Hour, Now: o.Now},
 		discloseLimit:  &ratelimit.Limiter{Max: 600, Window: time.Hour, Now: o.Now},
+		// A pool refill is at most PoolSize proofs; the daily cap per source
+		// is the real bound, this only stops a device hammering the route.
+		issueLimit: &ratelimit.Limiter{Max: 60, Window: time.Hour, Now: o.Now},
 	}
 	if err := s.apply(cfg); err != nil {
 		return nil, err
@@ -207,6 +213,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /attest", s.gated(s.attest))
 	mux.HandleFunc("POST /mail/start", s.gated(s.mailStart))
 	mux.HandleFunc("POST /disclose", s.gated(s.disclose))
+	mux.HandleFunc("POST /oid4vci/nonce", s.issuance(s.oidNonce))
+	mux.HandleFunc("POST /oid4vci/credential", s.issuance(s.oidCredential))
 	// Reads answer POST too: the platform's RPC proxy invokes every tool as POST.
 	mux.HandleFunc("GET /evidence/keys/{source}/{kid}", s.gated(s.evidenceKey))
 	mux.HandleFunc("POST /evidence/keys/{source}/{kid}", s.gated(s.evidenceKey))

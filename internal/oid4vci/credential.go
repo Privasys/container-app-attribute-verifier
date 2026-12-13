@@ -33,6 +33,10 @@ type Spec struct {
 	Lifetime time.Duration
 	// DocExpiry, if set, is an ID document's own expiry, which caps exp.
 	DocExpiry time.Time
+	// NotAfter, if set, is the source proof's own exp: a credential never
+	// outlives the check it came from, so an email checked once stays valid
+	// 3 years from the check, not 3 years from the last pool refill.
+	NotAfter  time.Time
 	StatusIdx int
 	StatusURI string
 	Now       time.Time
@@ -46,6 +50,12 @@ const MinLifetime = 62 * 24 * time.Hour
 // the current month: exp, rounded to the month start, would already be past.
 // The holder renews the document.
 var ErrDocExpiresThisMonth = errors.New("oid4vci: the document expires this month; renew it to get a credential")
+
+// ErrSourceExpired refuses a credential whose source proof ends this month:
+// the holder checks the source again. VerifySource already refuses an
+// expired source proof, and a source exp is a month start, so this is a
+// second line only.
+var ErrSourceExpired = errors.New("oid4vci: the source check this credential would come from has expired; check it again")
 
 // month floors t to the first day of its month, UTC: a document's expiry
 // is close to unique, so exp reveals only its month.
@@ -80,9 +90,16 @@ func Build(s Spec, signers []jose.RawSigner) (*jose.General, error) {
 	if !s.DocExpiry.IsZero() && s.DocExpiry.Before(end) {
 		end, byDoc = s.DocExpiry, true
 	}
+	bySource := false
+	if !s.NotAfter.IsZero() && s.NotAfter.Before(end) {
+		end, byDoc, bySource = s.NotAfter, false, true
+	}
 	exp := month(end)
 	if byDoc && exp <= s.Now.Unix() {
 		return nil, ErrDocExpiresThisMonth
+	}
+	if bySource && exp <= s.Now.Unix() {
+		return nil, ErrSourceExpired
 	}
 	if exp <= s.Now.Unix() {
 		return nil, errors.New("oid4vci: the credential would already be expired")

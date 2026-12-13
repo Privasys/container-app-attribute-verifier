@@ -43,13 +43,15 @@ type Source struct {
 	// attribute comes from a document. The lifetime itself is never taken
 	// from the caller: Issue reads it from the lifetime table.
 	DocExpiry time.Time
+	// NotAfter is the source proof's exp, which caps every credential.
+	NotAfter time.Time
 }
 
 // KeyAttestor checks a holder key's hardware attestation (Android key
 // attestation with the challenge SHA-256(c_nonce), or privasys.id's iOS
 // statement over the key hash and c_nonce).
 type KeyAttestor interface {
-	Check(key HolderKey, nonce string, attestation string) error
+	Check(key HolderKey, nonce string, attestation json.RawMessage) error
 }
 
 // StatusAllocator hands out status list indices; Allocate must have made
@@ -106,7 +108,7 @@ func (is *Issuer) lockFor(jti string) *sync.Mutex {
 // key's hardware attestation.
 type ProofWithAttestation struct {
 	JWT         string
-	Attestation string
+	Attestation json.RawMessage
 }
 
 // Issue checks every proof, applies the guards, and issues one credential
@@ -133,11 +135,11 @@ func (is *Issuer) Issue(src Source, proofs []ProofWithAttestation) ([]json.RawMe
 	for _, p := range proofs {
 		hk, err := CheckProof(p.JWT, ProofCheck{Aud: is.Iss, Nonces: is.Nonces, Now: now, Skew: is.Skew})
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("invalid_proof: %w", err)
 		}
 		tp, err := hk.JWK.Thumbprint()
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("invalid_proof: %w", err)
 		}
 		if seen[tp] {
 			return nil, ErrSameKey
@@ -145,7 +147,7 @@ func (is *Issuer) Issue(src Source, proofs []ProofWithAttestation) ([]json.RawMe
 		seen[tp] = true
 		nonce, err := proofNonce(p.JWT)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("invalid_proof: %w", err)
 		}
 		if err := is.Attest.Check(*hk, nonce, p.Attestation); err != nil {
 			return nil, fmt.Errorf("invalid_proof: key attestation: %w", err)
@@ -186,7 +188,7 @@ func (is *Issuer) Issue(src Source, proofs []ProofWithAttestation) ([]json.RawMe
 		allocated = append(allocated, alloc{idx, uri})
 		g, err := Build(Spec{
 			Iss: is.Iss, Vct: is.Vct, Holder: hk, Attributes: src.Attributes,
-			Lifetime: life, DocExpiry: src.DocExpiry,
+			Lifetime: life, DocExpiry: src.DocExpiry, NotAfter: src.NotAfter,
 			StatusIdx: idx, StatusURI: uri, Now: now,
 		}, is.Signers)
 		if err != nil {
