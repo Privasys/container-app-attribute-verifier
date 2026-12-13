@@ -8,6 +8,8 @@
 // taken only when it matches its anchor.
 package anchor
 
+import "errors"
+
 // Blobs is replicated storage outside the enclave. Integrity never comes
 // from it.
 type Blobs interface {
@@ -15,13 +17,43 @@ type Blobs interface {
 	Put(name string, data []byte) error
 }
 
-// Anchor keeps the latest (version, hash) of a state in the vault.
+// ErrConflict is the vault's answer when its members disagree on the hash
+// at the highest version: no state can be trusted until the verifier's
+// repair path runs. It is distinct from a compare-and-set mismatch.
+var ErrConflict = errors.New("anchor: the vault members disagree on the anchored state")
+
+// ErrMismatch is a compare-and-set refusal: the anchor is not at the
+// version and hash the caller started from.
+var ErrMismatch = errors.New("anchor: the anchor is not where the caller started from")
+
+// Anchor keeps the latest (version, hash) of a state in the vault (Vaults'
+// design, agreed with Security, 2026-12-13).
 type Anchor interface {
 	// Load returns the anchored version and hash; ok is false when nothing
-	// was ever anchored under name.
+	// was ever anchored under name. It returns ErrConflict when the members
+	// disagree.
 	Load(name string) (version uint64, hash [32]byte, ok bool, err error)
-	// Advance moves name from version from to from+1 with hash, and fails
-	// unless the anchored version is from (compare and set; from 0 means
-	// nothing anchored yet).
-	Advance(name string, from uint64, hash [32]byte) error
+	// Advance moves name from (from, prev) to (from+1, next). It is
+	// idempotent: repeating it with the same next converges, a different
+	// next at from+1 is refused with ErrMismatch. from 0 with a zero prev
+	// means nothing anchored yet.
+	Advance(name string, from uint64, prev, next [32]byte) error
+}
+
+// AdvanceRetries is how many times a transient Advance failure is retried
+// with the same arguments before the state is treated as broken; a retry
+// is safe because Advance is idempotent.
+const AdvanceRetries = 3
+
+// AdvanceWithRetry advances, retrying transient failures only. A mismatch
+// or a conflict is returned at once.
+func AdvanceWithRetry(a Anchor, name string, from uint64, prev, next [32]byte) error {
+	var err error
+	for i := 0; i < AdvanceRetries; i++ {
+		err = a.Advance(name, from, prev, next)
+		if err == nil || errors.Is(err, ErrMismatch) || errors.Is(err, ErrConflict) {
+			return err
+		}
+	}
+	return err
 }

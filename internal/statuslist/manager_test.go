@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/Privasys/container-app-attribute-verifier/internal/anchor"
 	"os"
 	"sync"
 	"testing"
@@ -46,20 +47,24 @@ func (b *memBlobs) Put(n string, d []byte) error {
 }
 
 type memAnchor struct {
-	mu   sync.Mutex
-	v    map[string]uint64
-	h    map[string][32]byte
-	fail error
+	conflict bool
+	mu       sync.Mutex
+	v        map[string]uint64
+	h        map[string][32]byte
+	fail     error
 }
 
 func (a *memAnchor) Load(n string) (uint64, [32]byte, bool, error) {
+	if a.conflict {
+		return 0, [32]byte{}, false, anchor.ErrConflict
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	v, ok := a.v[n]
 	return v, a.h[n], ok, nil
 }
 
-func (a *memAnchor) Advance(n string, from uint64, h [32]byte) error {
+func (a *memAnchor) Advance(n string, from uint64, prev, h [32]byte) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.fail != nil {
@@ -68,8 +73,11 @@ func (a *memAnchor) Advance(n string, from uint64, h [32]byte) error {
 	if a.v == nil {
 		a.v, a.h = map[string]uint64{}, map[string][32]byte{}
 	}
-	if a.v[n] != from {
-		return errors.New("conflict")
+	if a.v[n] == from+1 && a.h[n] == h {
+		return nil // idempotent retry
+	}
+	if a.v[n] != from || a.h[n] != prev {
+		return anchor.ErrMismatch
 	}
 	a.v[n], a.h[n] = from+1, h
 	return nil
@@ -255,5 +263,23 @@ func TestRevokeLabelAndURIsHaveNoZeroByte(t *testing.T) {
 	}
 	if (&Manager{Name: "n", Base: "https://s/a\x00b", Blobs: &memBlobs{}, Anch: &memAnchor{}, Log: &memLog{}}).Load() == nil {
 		t.Fatal("a base with a zero byte accepted")
+	}
+}
+
+// A vault whose members disagree stops the manager, with an alert.
+func TestVaultConflictFailsClosed(t *testing.T) {
+	m, _, a, _ := newManager(t)
+	var alerted error
+	m.Alert = func(e error) { alerted = e }
+	a.conflict = true
+	if _, err := m.Tokens(testSigner(), time.Now()); !errors.Is(err, anchor.ErrConflict) || alerted == nil {
+		t.Fatalf("tokens under a conflict: %v (alert %v)", err, alerted)
+	}
+	if _, _, err := m.Allocate(); err == nil {
+		t.Fatal("allocated under a conflict")
+	}
+	n := &Manager{Name: m.Name, Base: m.Base, Blobs: m.Blobs, Anch: a, Log: m.Log}
+	if err := n.Load(); !errors.Is(err, anchor.ErrConflict) {
+		t.Fatalf("loaded under a conflict: %v", err)
 	}
 }

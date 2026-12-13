@@ -108,6 +108,9 @@ func (r *Record) Load() error {
 	}
 	n, want, ok, err := r.Anch.Load(r.Name)
 	if err != nil {
+		if errors.Is(err, anchor.ErrConflict) {
+			return r.fail(err)
+		}
 		return err
 	}
 	by := map[string][]Entry{}
@@ -196,7 +199,7 @@ func (r *Record) Record(jti string, idx int, uri string, at time.Time) error {
 		return fmt.Errorf("issuance: store: %w", err)
 	}
 	head := chain(r.head, blob)
-	if err := r.Anch.Advance(r.Name, r.n, head); err != nil {
+	if err := anchor.AdvanceWithRetry(r.Anch, r.Name, r.n, r.head, head); err != nil {
 		return r.fail(fmt.Errorf("%w: advance %d: %v", ErrUnanchored, r.n, err))
 	}
 	r.n, r.head = i, head

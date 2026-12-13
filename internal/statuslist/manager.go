@@ -110,6 +110,9 @@ func (m *Manager) Load() error {
 	}
 	v, h, ok, err := m.Anch.Load(m.Name)
 	if err != nil {
+		if errors.Is(err, anchor.ErrConflict) {
+			return m.fail(err)
+		}
 		return err
 	}
 	if !ok {
@@ -170,7 +173,7 @@ func (m *Manager) commit(from uint64, leaf [32]byte, next []*List) error {
 			return fmt.Errorf("statuslist: receipt log: %w", err)
 		}
 	}
-	if err := m.Anch.Advance(m.Name, from, h); err != nil {
+	if err := anchor.AdvanceWithRetry(m.Anch, m.Name, from, m.hash, h); err != nil {
 		// Someone else advanced the anchor, or the vault refused: what is
 		// in memory may no longer be the anchored state.
 		return m.fail(fmt.Errorf("%w: advance %d: %v", ErrUnanchored, from, err))
@@ -283,6 +286,9 @@ func (m *Manager) Tokens(s jose.RawSigner, now time.Time) (map[string]string, er
 	}
 	v, h, ok, err := m.Anch.Load(m.Name)
 	if err != nil {
+		if errors.Is(err, anchor.ErrConflict) {
+			return nil, m.fail(err)
+		}
 		return nil, err
 	}
 	if !ok || v != m.version || h != m.hash {

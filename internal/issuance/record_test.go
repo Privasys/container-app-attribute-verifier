@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/Privasys/container-app-attribute-verifier/internal/anchor"
 	"os"
 	"sync"
 	"testing"
@@ -43,25 +44,32 @@ func (b *memBlobs) Put(n string, d []byte) error {
 }
 
 type memAnchor struct {
-	v    map[string]uint64
-	h    map[string][32]byte
-	fail error
+	conflict bool
+	v        map[string]uint64
+	h        map[string][32]byte
+	fail     error
 }
 
 func (a *memAnchor) Load(n string) (uint64, [32]byte, bool, error) {
+	if a.conflict {
+		return 0, [32]byte{}, false, anchor.ErrConflict
+	}
 	v, ok := a.v[n]
 	return v, a.h[n], ok, nil
 }
 
-func (a *memAnchor) Advance(n string, from uint64, h [32]byte) error {
+func (a *memAnchor) Advance(n string, from uint64, prev, h [32]byte) error {
 	if a.fail != nil {
 		return a.fail
 	}
 	if a.v == nil {
 		a.v, a.h = map[string]uint64{}, map[string][32]byte{}
 	}
-	if a.v[n] != from {
-		return errors.New("conflict")
+	if a.v[n] == from+1 && a.h[n] == h {
+		return nil // idempotent retry
+	}
+	if a.v[n] != from || a.h[n] != prev {
+		return anchor.ErrMismatch
 	}
 	a.v[n], a.h[n] = from+1, h
 	return nil
@@ -194,5 +202,15 @@ func TestRecordFailures(t *testing.T) {
 func TestChainLabelHasNoZeroByte(t *testing.T) {
 	if ChainLabel == "" || bytes.IndexByte([]byte(ChainLabel), 0) >= 0 {
 		t.Fatal("ChainLabel holds a zero byte")
+	}
+}
+
+func TestRecordVaultConflictFailsClosed(t *testing.T) {
+	_, b, a := filled(t)
+	a.conflict = true
+	var alerted error
+	r := &Record{Name: "issuance-i1", Blobs: b, Anch: a, Key: key, Alert: func(e error) { alerted = e }}
+	if err := r.Load(); !errors.Is(err, anchor.ErrConflict) || alerted == nil {
+		t.Fatalf("loaded under a conflict: %v", err)
 	}
 }
