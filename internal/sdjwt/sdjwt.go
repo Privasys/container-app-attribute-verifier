@@ -102,9 +102,10 @@ type Credential struct {
 }
 
 // Verify checks the signatures under pol, then every disclosure against the
+// payload's _sd digests, then the validity claims against want (always).
 // payload's _sd digests. Each disclosure must match exactly one digest, no
 // digest twice, no disclosed name already plain, no reserved name.
-func Verify(raw []byte, pol jose.GeneralPolicy) (*Credential, error) {
+func Verify(raw []byte, pol jose.GeneralPolicy, want Expect) (*Credential, error) {
 	v, err := jose.VerifyGeneral(raw, pol)
 	if err != nil {
 		return nil, err
@@ -179,6 +180,12 @@ func Verify(raw []byte, pol jose.GeneralPolicy) (*Credential, error) {
 		b.WriteString("~")
 	}
 	out.SDHashInput = b.String()
+	if err := noNestedSD(claims); err != nil {
+		return nil, err
+	}
+	if err := checkClaims(claims, want); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -260,6 +267,106 @@ func VerifyKB(c *Credential, want KBCheck) error {
 	h := sha256.Sum256([]byte(c.SDHashInput))
 	if kb.SDHash != jose.B64(h[:]) {
 		return errors.New("sdjwt: sd_hash does not cover the presented disclosures")
+	}
+	return nil
+}
+
+// Expect is what every verified SD-JWT must state. Verify always checks it,
+// so no caller can forget the validity claims.
+type Expect struct {
+	Iss  string
+	Vct  string
+	Now  time.Time
+	Skew time.Duration
+	// Status requires a status claim {idx: integer, uri: https URL}; the
+	// lookup itself stays with the caller.
+	Status bool
+}
+
+func claimInt(claims map[string]any, name string) (int64, bool, error) {
+	v, ok := claims[name]
+	if !ok {
+		return 0, false, nil
+	}
+	n, isNum := v.(json.Number)
+	if !isNum {
+		return 0, true, fmt.Errorf("sdjwt: %s is not a number", name)
+	}
+	i, err := n.Int64()
+	if err != nil {
+		return 0, true, fmt.Errorf("sdjwt: %s is not an integer", name)
+	}
+	return i, true, nil
+}
+
+func checkClaims(claims map[string]any, want Expect) error {
+	if want.Iss == "" || want.Vct == "" || want.Now.IsZero() {
+		return errors.New("sdjwt: incomplete expectation")
+	}
+	if iss, _ := claims["iss"].(string); iss != want.Iss {
+		return errors.New("sdjwt: another issuer")
+	}
+	if vct, _ := claims["vct"].(string); vct != want.Vct {
+		return errors.New("sdjwt: another credential type")
+	}
+	now := want.Now.Unix()
+	skew := int64(want.Skew / time.Second)
+	exp, ok, err := claimInt(claims, "exp")
+	if err != nil {
+		return err
+	}
+	if !ok || exp <= now-skew {
+		return errors.New("sdjwt: missing or past exp")
+	}
+	if nbf, ok, err := claimInt(claims, "nbf"); err != nil {
+		return err
+	} else if ok && nbf > now+skew {
+		return errors.New("sdjwt: not yet valid")
+	}
+	if iat, ok, err := claimInt(claims, "iat"); err != nil {
+		return err
+	} else if ok && iat > now+skew {
+		return errors.New("sdjwt: iat in the future")
+	}
+	if want.Status {
+		st, ok := claims["status"].(map[string]any)
+		if !ok {
+			return errors.New("sdjwt: no status")
+		}
+		if _, ok, err := claimInt(st, "idx"); err != nil || !ok {
+			return errors.New("sdjwt: status idx is not an integer")
+		}
+		if idx, _, _ := claimInt(st, "idx"); idx < 0 {
+			return errors.New("sdjwt: status idx is negative")
+		}
+		uri, _ := st["uri"].(string)
+		if !strings.HasPrefix(uri, "https://") || len(uri) <= len("https://") {
+			return errors.New("sdjwt: status uri is not https")
+		}
+	}
+	return nil
+}
+
+// noNestedSD refuses selective-disclosure markers below the top level:
+// issuance is top-level only, so a nested _sd, _sd_alg or {"...": ...} array
+// element could only reach a consumer raw.
+func noNestedSD(v any) error {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, e := range x {
+			if k == "_sd" || k == "_sd_alg" || k == "..." {
+				return errors.New("sdjwt: a nested selective-disclosure marker")
+			}
+			if err := noNestedSD(e); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, e := range x {
+			if err := noNestedSD(e); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

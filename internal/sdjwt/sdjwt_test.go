@@ -60,7 +60,7 @@ func mlHolder(t *testing.T) holder {
 
 func issue(t *testing.T, p *keys.Pair, h holder) *jose.General {
 	g, err := Issue(typ,
-		map[string]any{"iss": "https://verifier", "vct": "privasys:email", "cnf": map[string]any{"jwk": h.jwk}},
+		withValid(map[string]any{"cnf": map[string]any{"jwk": h.jwk}}),
 		map[string]any{"email": "a@example.org", "email_verified": true},
 		p.Signers())
 	if err != nil {
@@ -132,7 +132,7 @@ func TestIssueAndPresentSubset(t *testing.T) {
 	for name, h := range map[string]holder{"P-256": ecHolder(t), "ML-DSA-65": mlHolder(t)} {
 		g := issue(t, p, h)
 		raw := present(t, g, []int{0}, goodKB(t, h))
-		c, err := Verify(raw, policy(p))
+		c, err := Verify(raw, policy(p), expect())
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -160,33 +160,33 @@ func TestDisclosureRefusals(t *testing.T) {
 		c.Signatures = append([]jose.GeneralSignature(nil), g.Signatures...)
 		c.Signatures[0].Header = map[string]any{"disclosures": ds}
 		raw, _ := json.Marshal(c)
-		if _, err := Verify(raw, policy(p)); err == nil {
+		if _, err := Verify(raw, policy(p), expect()); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 	// A disclosure for a name that is also plain, signed by the issuer.
 	d, _ := NewDisclosure("email", "x@example.org")
-	body, _ := jose.Canonical(map[string]any{"iss": "i", "email": "plain@example.org", "_sd": []string{digestOf(d)}, "_sd_alg": SDAlg})
+	body, _ := jose.Canonical(withValid(map[string]any{"email": "plain@example.org", "_sd": []string{digestOf(d)}, "_sd_alg": SDAlg}))
 	sg, _ := jose.SignGeneral(typ, body, []string{d}, "", p.Signers()...)
 	raw, _ := json.Marshal(sg)
-	if _, err := Verify(raw, policy(p)); err == nil {
+	if _, err := Verify(raw, policy(p), expect()); err == nil {
 		t.Error("a disclosed name that is also plain was accepted")
 	}
 	// A reserved name smuggled in a disclosure.
 	salt := jose.B64([]byte("0123456789abcdef"))
 	rd, _ := json.Marshal([]any{salt, "cnf", map[string]any{"jwk": "x"}})
 	rds := jose.B64(rd)
-	body, _ = jose.Canonical(map[string]any{"iss": "i", "_sd": []string{digestOf(rds)}, "_sd_alg": SDAlg})
+	body, _ = jose.Canonical(withValid(map[string]any{"_sd": []string{digestOf(rds)}, "_sd_alg": SDAlg}))
 	sg, _ = jose.SignGeneral(typ, body, []string{rds}, "", p.Signers()...)
 	raw, _ = json.Marshal(sg)
-	if _, err := Verify(raw, policy(p)); err == nil {
+	if _, err := Verify(raw, policy(p), expect()); err == nil {
 		t.Error("a disclosure of cnf was accepted")
 	}
 	// Another digest algorithm.
-	body, _ = jose.Canonical(map[string]any{"iss": "i", "_sd": []string{digestOf(d)}, "_sd_alg": "sha-512"})
+	body, _ = jose.Canonical(withValid(map[string]any{"_sd": []string{digestOf(d)}, "_sd_alg": "sha-512"}))
 	sg, _ = jose.SignGeneral(typ, body, []string{d}, "", p.Signers()...)
 	raw, _ = json.Marshal(sg)
-	if _, err := Verify(raw, policy(p)); err == nil {
+	if _, err := Verify(raw, policy(p), expect()); err == nil {
 		t.Error("_sd_alg sha-512 was accepted")
 	}
 }
@@ -235,7 +235,7 @@ func TestKBRefusals(t *testing.T) {
 		},
 	}
 	for name, kb := range cases {
-		c, err := Verify(present(t, g, []int{0}, kb), policy(p))
+		c, err := Verify(present(t, g, []int{0}, kb), policy(p), expect())
 		if err != nil {
 			t.Fatalf("%s: the credential itself failed: %v", name, err)
 		}
@@ -243,7 +243,7 @@ func TestKBRefusals(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	c, _ := Verify(present(t, g, []int{0}, nil), policy(p))
+	c, _ := Verify(present(t, g, []int{0}, nil), policy(p), expect())
 	if err := VerifyKB(c, check()); err == nil {
 		t.Error("a presentation without a KB-JWT was accepted")
 	}
@@ -252,7 +252,7 @@ func TestKBRefusals(t *testing.T) {
 	mg := issue(t, p, mh)
 	mc, _ := Verify(present(t, mg, []int{0}, func(in string) string {
 		return kbJWT(t, mh, with("sd_hash", sdHash(in)), jose.AlgES256)
-	}), policy(p))
+	}), policy(p), expect())
 	if err := VerifyKB(mc, check()); err == nil {
 		t.Error("ES256 alg accepted for an ML-DSA holder key")
 	}
@@ -263,4 +263,80 @@ type claimMap map[string]any
 func (m claimMap) merge(k string, v any) map[string]any {
 	m[k] = v
 	return m
+}
+
+func expect() Expect {
+	return Expect{Iss: "https://verifier", Vct: "privasys:email", Now: now, Skew: time.Minute, Status: true}
+}
+
+func withValid(m map[string]any) map[string]any {
+	base := map[string]any{
+		"iss": "https://verifier", "vct": "privasys:email",
+		"iat": now.Add(-time.Hour).Unix(), "exp": now.Add(24 * time.Hour).Unix(),
+		"status": map[string]any{"idx": 4242, "uri": "https://status.example/1"},
+	}
+	for k, v := range m {
+		base[k] = v
+	}
+	return base
+}
+
+func TestValidityClaims(t *testing.T) {
+	p := testPair(t)
+	sign := func(m map[string]any, sel map[string]any) []byte {
+		g, err := Issue(typ, m, sel, p.Signers())
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(g)
+		return raw
+	}
+	if _, err := Verify(sign(withValid(nil), nil), policy(p), expect()); err != nil {
+		t.Fatalf("a valid credential was refused: %v", err)
+	}
+	del := func(k string) map[string]any { m := withValid(nil); delete(m, k); return m }
+	cases := map[string]map[string]any{
+		"other issuer":    withValid(map[string]any{"iss": "https://evil"}),
+		"other vct":       withValid(map[string]any{"vct": "privasys:age"}),
+		"no exp":          del("exp"),
+		"past exp":        withValid(map[string]any{"exp": now.Add(-time.Hour).Unix()}),
+		"exp a string":    withValid(map[string]any{"exp": "tomorrow"}),
+		"nbf in future":   withValid(map[string]any{"nbf": now.Add(time.Hour).Unix()}),
+		"iat in future":   withValid(map[string]any{"iat": now.Add(time.Hour).Unix()}),
+		"no status":       del("status"),
+		"status idx str":  withValid(map[string]any{"status": map[string]any{"idx": "1", "uri": "https://s/1"}}),
+		"status http":     withValid(map[string]any{"status": map[string]any{"idx": 1, "uri": "http://s/1"}}),
+		"status negative": withValid(map[string]any{"status": map[string]any{"idx": -1, "uri": "https://s/1"}}),
+	}
+	for name, m := range cases {
+		if _, err := Verify(sign(m, nil), policy(p), expect()); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if _, err := Verify(sign(withValid(nil), nil), policy(p), Expect{Vct: "privasys:email", Now: now}); err == nil {
+		t.Error("an expectation without an issuer was accepted")
+	}
+}
+
+func TestNestedSDMarkersRefused(t *testing.T) {
+	p := testPair(t)
+	nestedObj := map[string]any{"street": "x", "_sd": []any{"abc"}}
+	nestedArr := []any{"a", map[string]any{"...": "abc"}}
+	cases := map[string][2]map[string]any{
+		"_sd in a plain claim":     {withValid(map[string]any{"address": nestedObj}), nil},
+		"... in a plain array":     {withValid(map[string]any{"emails": nestedArr}), nil},
+		"_sd_alg in a plain claim": {withValid(map[string]any{"address": map[string]any{"_sd_alg": "sha-256"}}), nil},
+		"_sd in a disclosed value": {withValid(nil), map[string]any{"address": nestedObj}},
+		"... in a disclosed array": {withValid(nil), map[string]any{"emails": nestedArr}},
+	}
+	for name, c := range cases {
+		g, err := Issue(typ, c[0], c[1], p.Signers())
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(g)
+		if _, err := Verify(raw, policy(p), expect()); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
 }
