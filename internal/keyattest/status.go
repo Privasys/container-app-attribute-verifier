@@ -134,3 +134,27 @@ func (g *GoogleStatus) Age() (time.Duration, bool) {
 	}
 	return g.now().Sub(g.at), true
 }
+
+// Run refreshes the list now and then every interval until ctx ends, and
+// calls alert whenever the copy is missing or older than StatusAlertAge,
+// so the 24-hour stop never comes as a surprise.
+func (g *GoogleStatus) Run(ctx context.Context, interval time.Duration, alert func(error)) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		err := g.Refresh(ctx)
+		if age, ok := g.Age(); !ok || age > StatusAlertAge {
+			if err == nil {
+				err = errors.New("no fresh copy")
+			}
+			if alert != nil {
+				alert(fmt.Errorf("keyattest: Google's attestation status list is stale (age %s): %w", age, err))
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}

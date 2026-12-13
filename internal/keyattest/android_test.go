@@ -4,6 +4,7 @@
 package keyattest
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -13,11 +14,13 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
-	"encoding/base64"
 	"errors"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -282,5 +285,34 @@ func TestPinnedRootsAndDigestMatchPrivasysID(t *testing.T) {
 	}
 	if hex.EncodeToString(WalletSigningDigest) != "5ee508e504e1f256c521beb8e4170d1a13cc9a3311df256072d33ae5eacd9f64" {
 		t.Error("wallet signing digest changed")
+	}
+}
+
+func TestStatusRunAlertsWhenStale(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"entries":{"ab":{"status":"REVOKED"}}}`))
+	}))
+	defer ok.Close()
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) }))
+	defer down.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var alerts []error
+	g := &GoogleStatus{URL: ok.URL, Client: ok.Client()}
+	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	g.Run(ctx, time.Hour, func(e error) { alerts = append(alerts, e) })
+	if len(alerts) != 0 {
+		t.Fatalf("alerted with a fresh copy: %v", alerts)
+	}
+	if r, err := g.Revoked("ab"); err != nil || !r {
+		t.Fatal("the fetched list is not in use")
+	}
+
+	ctx, cancel = context.WithCancel(context.Background())
+	bad := &GoogleStatus{URL: down.URL, Client: down.Client()}
+	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	bad.Run(ctx, time.Hour, func(e error) { alerts = append(alerts, e) })
+	if len(alerts) != 1 {
+		t.Fatalf("no alert with no copy: %v", alerts)
 	}
 }

@@ -10,6 +10,8 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -20,8 +22,10 @@ import (
 
 	pebblebackend "github.com/Privasys/immutable-ledger/backend/pebble"
 
+	"github.com/Privasys/container-app-attribute-verifier/internal/anchor"
 	"github.com/Privasys/container-app-attribute-verifier/internal/archive"
 	"github.com/Privasys/container-app-attribute-verifier/internal/f5"
+	"github.com/Privasys/container-app-attribute-verifier/internal/keyattest"
 	"github.com/Privasys/container-app-attribute-verifier/internal/keys"
 	"github.com/Privasys/container-app-attribute-verifier/internal/platform"
 	"github.com/Privasys/container-app-attribute-verifier/internal/release"
@@ -66,13 +70,16 @@ func main() {
 	}
 	keyAtt := platform.NewKeyAttestation(mgr, spki, platform.OnPlatform(os.Getenv))
 	signer.Gate = keyAtt.Require
-	var pair *keys.Pair
+	var (
+		pair *keys.Pair
+		mac  keys.Mac
+	)
 	if release.CutOff {
 		// After the cut-off the derived pair owns 5.4.3 and 5.4.4; the old
 		// key only verifies (the 409 check). Derivation needs this
 		// container's own leaf, so it waits for the manager rather than
 		// exiting: the runtime does not restart a dead process.
-		pair, keyAtt = bootPair(dataDir, mgr)
+		pair, keyAtt, mac = bootPair(dataDir, mgr)
 		f5.Retire(signer)
 	}
 
@@ -124,6 +131,9 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if pair != nil {
+		wireIssuance(ctx, srv, dataDir, os.Getenv("ATTRIBUTE_VERIFIER_ISSUER"), pair, mac, client)
+	}
 	srv.Resume(ctx)
 	go arch.Run(ctx, time.Hour)
 
@@ -145,13 +155,13 @@ func main() {
 // available and the key source answers. Until the vault key exists only a
 // dev build has a key source (keys.LocalMac, which refuses outside the dev
 // app); a production build stays here, unable to sign, which is the point.
-func bootPair(dataDir string, mgr *platform.Manager) (*keys.Pair, *platform.KeyAttestation) {
+func bootPair(dataDir string, mgr *platform.Manager) (*keys.Pair, *platform.KeyAttestation, keys.Mac) {
 	wait := 5 * time.Second
 	for {
-		p, att, err := derivePair(dataDir, mgr)
+		p, att, mac, err := derivePair(dataDir, mgr)
 		if err == nil {
 			log.Printf("attribute-verifier: derived pair es256=%s mldsa=%s", p.ES256.Kid, p.MLDSA.Kid)
-			return p, att
+			return p, att, mac
 		}
 		log.Printf("attribute-verifier: key pair not derived yet, retrying in %s: %v", wait, err)
 		time.Sleep(wait)
@@ -161,22 +171,23 @@ func bootPair(dataDir string, mgr *platform.Manager) (*keys.Pair, *platform.KeyA
 	}
 }
 
-func derivePair(dataDir string, mgr *platform.Manager) (*keys.Pair, *platform.KeyAttestation, error) {
+func derivePair(dataDir string, mgr *platform.Manager) (*keys.Pair, *platform.KeyAttestation, keys.Mac, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	leafB64, _, _, err := mgr.AppIdentity(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	leaf, err := base64.StdEncoding.DecodeString(leafB64)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	mac, err := keys.LocalMac(dataDir, leaf)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return f5.Pair(mac, mgr, platform.OnPlatform(os.Getenv), keys.DevKeys)
+	p, att, err := f5.Pair(mac, mgr, platform.OnPlatform(os.Getenv), keys.DevKeys)
+	return p, att, mac, err
 }
 
 func env(k, def string) string {
@@ -184,4 +195,39 @@ func env(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// wireIssuance builds issuance after the cut-off and turns its routes on.
+// Until the vault anchor exists only a dev build has an anchor
+// (anchor.Local); without one, or without a configured issuer origin, the
+// routes stay 503.
+func wireIssuance(ctx context.Context, srv *server.Server, dataDir, issuer string, pair *keys.Pair, mac keys.Mac, client *http.Client) {
+	if issuer == "" {
+		log.Printf("attribute-verifier: ATTRIBUTE_VERIFIER_ISSUER is not set; issuance stays off")
+		return
+	}
+	anch, blobs, err := anchor.Local(filepath.Join(dataDir, "f5"))
+	if err != nil {
+		log.Printf("attribute-verifier: no anchor, issuance stays off: %v", err)
+		return
+	}
+	id, err := keys.Secret32(dataDir, "f5_instance_id")
+	if err != nil {
+		log.Printf("attribute-verifier: instance id: %v; issuance stays off", err)
+		return
+	}
+	alert := func(e error) { log.Printf("attribute-verifier: ALERT: %v", e) }
+	google := &keyattest.GoogleStatus{Client: client}
+	go google.Run(ctx, time.Hour, alert)
+	is, err := f5.Build(f5.Deps{
+		Issuer: issuer, Instance: hex.EncodeToString(id[:8]), Dev: keys.DevKeys, DataDir: dataDir,
+		Mac: mac, Pair: pair, Anchor: anch, Blobs: blobs,
+		WalletKeys: srv.WalletProviderKeys, Revoked: google, Alert: alert,
+	})
+	if err != nil {
+		alert(fmt.Errorf("issuance did not start: %w", err))
+		return
+	}
+	srv.SetIssuance(is)
+	log.Printf("attribute-verifier: issuance on (dev=%v)", keys.DevKeys)
 }

@@ -171,3 +171,18 @@ func writeOIDErr(w http.ResponseWriter, err error) {
 func oidError(w http.ResponseWriter, status int, code, desc string) {
 	writeJSON(w, status, map[string]any{"error": code, "error_description": desc})
 }
+
+// WalletProviderKeys returns the configured wallet-provider keys, which also
+// sign privasys.id's iOS key attestation statements.
+func (s *Server) WalletProviderKeys() []jose.JWK {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.cfg == nil || s.cfg.WalletProviderJWKS == nil {
+		return nil
+	}
+	return append([]jose.JWK(nil), s.cfg.WalletProviderJWKS.Keys...)
+}
+
+// SetIssuance turns the OpenID4VCI and public F5 routes on. It is called
+// once at start-up, before the server listens.
+func (s *Server) SetIssuance(is *Issuance) { s.o.Issuance = is }
