@@ -15,6 +15,10 @@
           "type": "object",
           "description": "The wallet-provider keys (privasys.id's) that sign Wallet Instance Attestations. Required on first configuration: every call that does work must carry a WIA bound to the device key that signs it."
         },
+        "revocation_jwks": {
+          "type": "object",
+          "description": "privasys.id's revocation key set (https://privasys.id/revocation/jwks), EC P-256. Only requests signed with it (typ privasys-revoke+jwt) may revoke status indices at POST /status/revoke; never the wallet-provider keys."
+        },
         "providers": {
           "type": "object",
           "description": "OIDC providers by name. For google, microsoft and linkedin give {audiences: [privasys.id's client ids]} and, for microsoft, optionally {vouching_tenants: [...]}: issuers, key sets and claim rules are built into the measured image. Any other provider is named oidc:<issuer> and fully defined {issuer, jwks_url, audiences, claims, email_rule}. A null value removes a provider."
@@ -57,6 +61,9 @@
         "type": "object",
         "properties": {
           "wallet_provider_jwks": {
+            "type": "object"
+          },
+          "revocation_jwks": {
             "type": "object"
           },
           "providers": {

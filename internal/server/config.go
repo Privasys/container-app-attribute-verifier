@@ -23,6 +23,9 @@ import (
 // restart does not need it again.
 type Config struct {
 	WalletProviderJWKS *wia.JWKS `json:"wallet_provider_jwks,omitempty"`
+	// RevocationJWKS is privasys.id's revocation key set (its /revocation/jwks),
+	// used only to check POST /status/revoke, never a WIA or a statement.
+	RevocationJWKS *wia.JWKS `json:"revocation_jwks,omitempty"`
 	// Providers overrides or adds OIDC providers. For a known provider
 	// (google, microsoft, linkedin) only audiences and vouching_tenants
 	// are read; any other name must be a full definition.
@@ -85,6 +88,12 @@ func (c *Config) merge(in *Config) (*Config, error) {
 			return nil, err
 		}
 		out.WalletProviderJWKS = in.WalletProviderJWKS
+	}
+	if in.RevocationJWKS != nil {
+		if err := in.RevocationJWKS.Validate(); err != nil {
+			return nil, fmt.Errorf("revocation_jwks: %w", err)
+		}
+		out.RevocationJWKS = in.RevocationJWKS
 	}
 	if in.Providers != nil {
 		merged := map[string]*sources.Provider{}

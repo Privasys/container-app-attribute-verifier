@@ -251,6 +251,18 @@ func (m *Manager) Allocate() (int, string, error) {
 	return idx, open.uri, nil
 }
 
+// Allocated reports whether idx was handed out on the list named uri.
+func (m *Manager) Allocated(uri string, idx int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, l := range m.lists {
+		if l.uri == uri {
+			return idx >= 0 && idx < Size && bit(l.used, idx)
+		}
+	}
+	return false
+}
+
 // Revoke marks an allocated index invalid, appends its revocation leaf,
 // and returns once anchored. Revoking an index twice is not an error.
 func (m *Manager) Revoke(idx int, uri string) error {
