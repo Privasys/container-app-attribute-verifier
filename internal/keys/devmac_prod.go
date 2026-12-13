@@ -12,6 +12,6 @@ import "errors"
 const DevKeys = false
 
 // LocalMac does not exist in a production build.
-func LocalMac(string) (Mac, error) {
+func LocalMac(string, []byte) (Mac, error) {
 	return nil, errors.New("keys: this build derives its keys from the vault only")
 }
