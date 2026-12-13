@@ -40,10 +40,12 @@ type SourceProof struct {
 	MaterialAt time.Time
 	Evidence   map[string]any
 	Holder     Binding
-	// Exp is the end of the proof's life: the shortest lifetime of its
-	// attributes, capped by a document's expiry.
-	Exp time.Time
-	Iat time.Time
+	// Lifetime is the shortest lifetime of its attributes; DocExpiry, if set,
+	// caps it. exp = min(iat + Lifetime, DocExpiry) rounded down to the
+	// first of its month, as for credentials.
+	Lifetime  time.Duration
+	DocExpiry time.Time
+	Now       time.Time
 	// ReboundFrom names the proof this one replaced on a new device.
 	ReboundFrom string
 }
@@ -53,8 +55,14 @@ func IssueSource(p SourceProof, signers []jose.RawSigner) (*jose.General, error)
 	if p.JTI == "" || p.Iss == "" || p.Source == "" || len(p.Attributes) == 0 || p.Holder.Commitment == "" || p.Holder.Device == "" {
 		return nil, errors.New("proof: incomplete source proof")
 	}
-	if !p.Exp.After(p.Iat) {
-		return nil, errors.New("proof: the proof would already be expired")
+	iat := dayFloor(p.Now)
+	end := time.Unix(iat, 0).Add(p.Lifetime)
+	if !p.DocExpiry.IsZero() && p.DocExpiry.Before(end) {
+		end = p.DocExpiry
+	}
+	exp := monthFloor(end)
+	if p.Lifetime <= 0 || exp <= p.Now.Unix() {
+		return nil, errors.New("proof: the proof would already be expired (a document expiring this month must be renewed)")
 	}
 	ev := map[string]any{}
 	for k, v := range p.Evidence {
@@ -63,14 +71,24 @@ func IssueSource(p SourceProof, signers []jose.RawSigner) (*jose.General, error)
 	if p.ReboundFrom != "" {
 		ev["rebound_from"] = p.ReboundFrom
 	}
+	// Plain claims are seen by every third party shown the proof, so they
+	// are only what names the type and its validity. Everything that is
+	// unique to the holder or the phone is a disclosure the wallet gives the
+	// verifier at issuance and rebind, and withholds from third parties.
 	plain := map[string]any{
-		"jti": p.JTI, "iss": p.Iss, "vct": SourceVCT,
-		"iat": p.Iat.Unix(), "exp": p.Exp.Unix(),
-		"source": p.Source, "material_at": p.MaterialAt.Unix(),
-		"evidence": ev,
-		"holder":   map[string]any{"commitment": p.Holder.Commitment, "device": p.Holder.Device},
+		"iss": p.Iss, "vct": SourceVCT, "iat": iat, "exp": exp, "source": p.Source,
 	}
-	selective := map[string]any{}
+	selective := map[string]any{
+		"jti":         p.JTI,
+		"holder":      map[string]any{"commitment": p.Holder.Commitment, "device": p.Holder.Device},
+		"evidence":    ev,
+		"material_at": p.MaterialAt.Unix(),
+	}
+	for _, n := range ownClaims {
+		if _, clash := p.Attributes[n]; clash {
+			return nil, fmt.Errorf("proof: attribute name %q is reserved", n)
+		}
+	}
 	for name, a := range p.Attributes {
 		if a.Method != Proven && a.Method != Observed {
 			return nil, fmt.Errorf("proof: method %q", a.Method)
@@ -96,7 +114,9 @@ type VerifiedSource struct {
 
 // VerifySource checks a source proof under the verifier's pinned pair (both
 // signatures required), its validity claims, and returns what it states.
-func VerifySource(raw []byte, pair []jose.PinnedKey, iss string, now time.Time) (*VerifiedSource, error) {
+// ownUse is the verifier's own check (issuance, rebind): jti and holder must
+// then be disclosed. A third party's check (ownUse false) needs neither.
+func VerifySource(raw []byte, pair []jose.PinnedKey, iss string, now time.Time, ownUse bool) (*VerifiedSource, error) {
 	kids := make([]string, 0, len(pair))
 	for _, k := range pair {
 		kids = append(kids, k.Kid)
@@ -112,8 +132,11 @@ func VerifySource(raw []byte, pair []jose.PinnedKey, iss string, now time.Time) 
 	h, _ := c.Claims["holder"].(map[string]any)
 	out.Holder.Commitment, _ = h["commitment"].(string)
 	out.Holder.Device, _ = h["device"].(string)
-	if out.JTI == "" || out.Source == "" || out.Holder.Commitment == "" || out.Holder.Device == "" {
-		return nil, errors.New("proof: the source proof lacks jti, source or holder")
+	if out.Source == "" {
+		return nil, errors.New("proof: the source proof names no source")
+	}
+	if ownUse && (out.JTI == "" || out.Holder.Commitment == "" || out.Holder.Device == "") {
+		return nil, errors.New("proof: the source proof must disclose its jti and holder to the verifier")
 	}
 	if e, ok := c.Claims["exp"].(json.Number); ok {
 		if n, err := e.Int64(); err == nil {
@@ -121,6 +144,9 @@ func VerifySource(raw []byte, pair []jose.PinnedKey, iss string, now time.Time) 
 		}
 	}
 	for _, name := range c.Disclosed {
+		if isOwnClaim(name) {
+			continue
+		}
 		raw, err := json.Marshal(c.Claims[name])
 		if err != nil {
 			return nil, err
@@ -132,4 +158,27 @@ func VerifySource(raw []byte, pair []jose.PinnedKey, iss string, now time.Time) 
 		out.Attributes[name] = a
 	}
 	return out, nil
+}
+
+// ownClaims are the disclosures that carry the proof's own data, not an
+// attribute: unique to the holder or the phone, withheld from third parties.
+var ownClaims = []string{"jti", "holder", "evidence", "material_at"}
+
+func isOwnClaim(n string) bool {
+	for _, o := range ownClaims {
+		if n == o {
+			return true
+		}
+	}
+	return false
+}
+
+func dayFloor(t time.Time) int64 {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC).Unix()
+}
+
+func monthFloor(t time.Time) int64 {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), 1, 0, 0, 0, 0, time.UTC).Unix()
 }

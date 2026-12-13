@@ -42,7 +42,7 @@ func sample() SourceProof {
 		},
 		MaterialAt: now.Add(-time.Hour), Evidence: map[string]any{"kid": "g1"},
 		Holder: Binding{Commitment: "c1", Device: "d1"},
-		Iat:    now, Exp: now.Add(365 * 24 * time.Hour),
+		Now:    now, Lifetime: 365 * 24 * time.Hour,
 	}
 }
 
@@ -75,7 +75,7 @@ func TestSourceProofRoundTripAndPartialShare(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(g)
-	v, err := VerifySource(raw, p.Pinned(), "https://verifier", now)
+	v, err := VerifySource(raw, p.Pinned(), "https://verifier", now, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestSourceProofRoundTripAndPartialShare(t *testing.T) {
 		t.Fatalf("%+v", v)
 	}
 	// A third party shown only the email sees only the email.
-	v, err = VerifySource(keep(t, g, "email"), p.Pinned(), "https://verifier", now)
+	v, err = VerifySource(keep(t, g, "email"), p.Pinned(), "https://verifier", now, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,13 +96,13 @@ func TestSourceProofRefusals(t *testing.T) {
 	p := pair(t, 0x0b)
 	g, _ := IssueSource(sample(), p.Signers())
 	raw, _ := json.Marshal(g)
-	if _, err := VerifySource(raw, pair(t, 0x0c).Pinned(), "https://verifier", now); err == nil {
+	if _, err := VerifySource(raw, pair(t, 0x0c).Pinned(), "https://verifier", now, true); err == nil {
 		t.Error("a proof from another verifier's keys was accepted")
 	}
-	if _, err := VerifySource(raw, p.Pinned(), "https://other", now); err == nil {
+	if _, err := VerifySource(raw, p.Pinned(), "https://other", now, true); err == nil {
 		t.Error("another issuer was accepted")
 	}
-	if _, err := VerifySource(raw, p.Pinned(), "https://verifier", now.Add(400*24*time.Hour)); err == nil {
+	if _, err := VerifySource(raw, p.Pinned(), "https://verifier", now.Add(400*24*time.Hour), true); err == nil {
 		t.Error("an expired proof was accepted")
 	}
 	// One signature stripped: both are required.
@@ -110,7 +110,7 @@ func TestSourceProofRefusals(t *testing.T) {
 	json.Unmarshal(raw, &m)
 	m["signatures"] = m["signatures"].([]any)[:1]
 	stripped, _ := json.Marshal(m)
-	if _, err := VerifySource(stripped, p.Pinned(), "https://verifier", now); err == nil {
+	if _, err := VerifySource(stripped, p.Pinned(), "https://verifier", now, true); err == nil {
 		t.Error("a proof with one signature was accepted")
 	}
 	bad := sample()
@@ -122,5 +122,69 @@ func TestSourceProofRefusals(t *testing.T) {
 	noDevice.Holder.Device = ""
 	if _, err := IssueSource(noDevice, p.Signers()); err == nil {
 		t.Error("a proof without a device binding was signed")
+	}
+}
+
+// Security: a third-party presentation of only the email reveals no jti,
+// holder, evidence or material_at, and the verifier's own check requires
+// jti and holder.
+func TestThirdPartySeesNothingHolderUnique(t *testing.T) {
+	p := pair(t, 0x0b)
+	g, _ := IssueSource(sample(), p.Signers())
+	raw, _ := jose.UnB64(g.Payload)
+	var plain map[string]any
+	json.Unmarshal(raw, &plain)
+	for _, k := range []string{"jti", "holder", "evidence", "material_at", "rebound_from"} {
+		if _, ok := plain[k]; ok {
+			t.Errorf("%q is a plain claim", k)
+		}
+	}
+	for k := range plain {
+		switch k {
+		case "iss", "vct", "iat", "exp", "source", "_sd", "_sd_alg":
+		default:
+			t.Errorf("unexpected plain claim %q", k)
+		}
+	}
+	if iat := int64(plain["iat"].(float64)); iat%86400 != 0 {
+		t.Error("iat is not rounded to the day")
+	}
+	if exp := time.Unix(int64(plain["exp"].(float64)), 0).UTC(); exp.Day() != 1 {
+		t.Error("exp is not the first of a month")
+	}
+	emailOnly := keep(t, g, "email")
+	v, err := VerifySource(emailOnly, p.Pinned(), "https://verifier", now, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.JTI != "" || v.Holder.Device != "" || v.Holder.Commitment != "" || len(v.Attributes) != 1 {
+		t.Fatalf("the third party learned %+v", v)
+	}
+	if _, err := VerifySource(emailOnly, p.Pinned(), "https://verifier", now, true); err == nil {
+		t.Fatal("the verifier's own check accepted a proof withholding jti and holder")
+	}
+	full := keep(t, g, "email", "jti", "holder")
+	if v, err := VerifySource(full, p.Pinned(), "https://verifier", now, true); err != nil || v.JTI != "jti-1" {
+		t.Fatalf("the verifier's own check: %v", err)
+	}
+	// Documents expiring in the same month give the same exp.
+	exps := map[float64]bool{}
+	for _, d := range []int{2, 19} {
+		s := sample()
+		s.Lifetime = 20 * 365 * 24 * time.Hour
+		s.DocExpiry = time.Date(2032, 3, d, 0, 0, 0, 0, time.UTC)
+		g, _ := IssueSource(s, p.Signers())
+		raw, _ := jose.UnB64(g.Payload)
+		var m map[string]any
+		json.Unmarshal(raw, &m)
+		exps[m["exp"].(float64)] = true
+	}
+	if len(exps) != 1 {
+		t.Fatal("documents expiring in the same month gave different exp")
+	}
+	reserved := sample()
+	reserved.Attributes["jti"] = SourceAttribute{Value: "x", Method: Proven}
+	if _, err := IssueSource(reserved, p.Signers()); err == nil {
+		t.Fatal("an attribute named jti was signed")
 	}
 }
