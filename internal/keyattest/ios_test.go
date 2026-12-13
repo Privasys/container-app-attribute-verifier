@@ -111,3 +111,16 @@ func TestAttestorDispatch(t *testing.T) {
 		t.Error("android with no checker accepted")
 	}
 }
+
+// A WIA signed by the same privasys.id key is not a key attestation.
+func TestWIAIsNotAStatement(t *testing.T) {
+	sk, sj := statementKey()
+	now := time.Now()
+	ios := &IOS{Keys: func() []jose.JWK { return []jose.JWK{sj} }, Now: func() time.Time { return now }, Skew: time.Minute}
+	hk, _ := ecHolder()
+	tp, _ := hk.JWK.Thumbprint()
+	tok := signStatement(t, sk, map[string]any{"typ": "wia+jwt"}, map[string]any{"key_hash": tp, "c_nonce": "n", "platform": "ios", "iat": now.Unix()})
+	if err := ios.Check(hk, "n", tok); err == nil {
+		t.Fatal("a wia+jwt accepted as a key attestation")
+	}
+}

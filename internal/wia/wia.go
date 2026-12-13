@@ -46,6 +46,9 @@ func (j JWKS) Validate() error {
 	return nil
 }
 
+// Typ is the JOSE typ privasys.id puts on a WIA.
+const Typ = "wia+jwt"
+
 type claims struct {
 	Exp json.Number `json:"exp"`
 	Cnf struct {
@@ -76,6 +79,11 @@ func Device(j JWKS, token string, now time.Time) (jose.JWK, error) {
 	p, err := jose.Parse(token)
 	if err != nil {
 		return jose.JWK{}, fmt.Errorf("wia: %w", err)
+	}
+	// The wallet-provider keys also sign privasys.id's iOS key attestation
+	// statements; the typ keeps the two apart, both ways.
+	if p.Header.Typ != Typ {
+		return jose.JWK{}, errors.New("wia: not a Wallet Instance Attestation")
 	}
 	var key *jose.JWK
 	for i := range j.Keys {

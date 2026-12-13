@@ -120,3 +120,17 @@ func normSerial(s string) string {
 	}
 	return s
 }
+
+// StatusAlertAge is when the copy's age should raise an alert (Security,
+// 2026-12-13), well before StatusMaxAge stops Android issuance.
+const StatusAlertAge = 2 * time.Hour
+
+// Age is how old the copy is, and false when there is none.
+func (g *GoogleStatus) Age() (time.Duration, bool) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.revoked == nil {
+		return 0, false
+	}
+	return g.now().Sub(g.at), true
+}
