@@ -105,7 +105,7 @@ func encodeState(v uint64, lists []*List) ([]byte, [32]byte, error) {
 func (m *Manager) Load() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !strings.HasPrefix(m.Base, "https://") || m.Name == "" || strings.ContainsRune(m.Name, 0) {
+	if !strings.HasPrefix(m.Base, "https://") || m.Name == "" || strings.ContainsRune(m.Name, 0) || strings.ContainsRune(m.Base, 0) {
 		return errors.New("statuslist: manager needs a name and an https base")
 	}
 	v, h, ok, err := m.Anch.Load(m.Name)

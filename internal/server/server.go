@@ -80,6 +80,7 @@ type Server struct {
 	attestLimit    *ratelimit.Limiter
 	discloseLimit  *ratelimit.Limiter
 	issueLimit     *ratelimit.Limiter
+	wiaPolicy      wia.Policy
 
 	mu         sync.RWMutex
 	cfg        *Config
@@ -145,6 +146,7 @@ func (s *Server) apply(cfg *Config) error {
 	}
 	s.o.Archive.SetSources(srcs)
 
+	s.wiaPolicy.SetStrict(cfg.WIAStrictPlatforms)
 	s.mu.Lock()
 	s.cfg, s.providers, s.cards = cfg, provs, cards
 	s.mailCodes.Sender = sender
@@ -166,6 +168,7 @@ func (s *Server) Resume(ctx context.Context) {
 	}
 	s.publishConfig(ctx)
 	s.o.Archive.Republish()
+	go s.logWIACounts(ctx)
 	if err := s.o.Manager.ConfigComplete(ctx); err != nil {
 		log.Printf("attribute-verifier: config-complete on resume: %v", err)
 	}
@@ -366,7 +369,11 @@ func (s *Server) checkWIA(token string, c *holder.Checked) error {
 	if jwks == nil {
 		return errors.New("no wallet-provider keys configured")
 	}
-	return wia.Verify(*jwks, token, c.DevicePub, s.o.Now())
+	info, err := wia.Verify(*jwks, token, c.DevicePub, s.o.Now())
+	if err != nil {
+		return err
+	}
+	return s.wiaPolicy.Check(info)
 }
 
 // holderWithWIA checks the holder signature and a WIA without a device
@@ -390,11 +397,14 @@ func (s *Server) holderWithWIA(h *holder.Holder, token string, msg []byte) (*hol
 		c.Device = "unattested"
 		return c, nil
 	}
-	dev, err := wia.Device(*jwks, token, s.o.Now())
+	info, err := wia.Attest(*jwks, token, s.o.Now())
 	if err != nil {
 		return nil, err
 	}
-	pub, err := dev.Public()
+	if err := s.wiaPolicy.Check(info); err != nil {
+		return nil, err
+	}
+	pub, err := info.Device.Public()
 	if err != nil {
 		return nil, err
 	}
@@ -811,4 +821,22 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+// logWIACounts logs, hourly, how many unverified WIAs each platform and
+// wallet version presented (counts and versions only), so the strict
+// switch per platform is decided on numbers.
+func (s *Server) logWIACounts(ctx context.Context) {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			for _, line := range s.wiaPolicy.TakeCounts() {
+				log.Printf("attribute-verifier: unverified WIAs (platform version count): %s", line)
+			}
+		}
+	}
 }

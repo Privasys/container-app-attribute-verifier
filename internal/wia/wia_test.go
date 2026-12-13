@@ -24,12 +24,12 @@ func TestOnlyWIATyp(t *testing.T) {
 	set := JWKS{Keys: []jose.JWK{j}}
 	claims := map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "cnf": map[string]any{"jwk": jose.ECJWK(&dev.PublicKey)}}
 	good, _ := jose.Sign(wp, "wp1", Typ, claims)
-	if err := Verify(set, good, &dev.PublicKey, time.Now()); err != nil {
+	if _, err := Verify(set, good, &dev.PublicKey, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	for _, typ := range []string{"privasys-key-attestation+jwt", "JWT", ""} {
 		tok, _ := jose.Sign(wp, "wp1", typ, claims)
-		if err := Verify(set, tok, &dev.PublicKey, time.Now()); err == nil {
+		if _, err := Verify(set, tok, &dev.PublicKey, time.Now()); err == nil {
 			t.Errorf("typ %q accepted as a WIA", typ)
 		}
 	}

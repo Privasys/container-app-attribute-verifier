@@ -31,6 +31,9 @@ type Config struct {
 	// GitHub is privasys.id's GitHub app (IDP_GITHUB_CLIENT_ID and
 	// _SECRET): a GitHub email is proven only for a token issued to it.
 	GitHub *sources.GitHubApp `json:"github,omitempty"`
+	// WIAStrictPlatforms mirrors privasys.id's IDP_WIA_STRICT_PLATFORMS, set
+	// from the same value: on these platforms an unverified WIA is refused.
+	WIAStrictPlatforms []string `json:"wia_strict_platforms,omitempty"`
 }
 
 // CardCheckConfig names the back office.
@@ -102,6 +105,12 @@ func (c *Config) merge(in *Config) (*Config, error) {
 			return nil, err
 		}
 		out.Mail = &m
+	}
+	if in.WIAStrictPlatforms != nil {
+		if err := wia.ValidatePlatforms(in.WIAStrictPlatforms); err != nil {
+			return nil, err
+		}
+		out.WIAStrictPlatforms = in.WIAStrictPlatforms
 	}
 	if in.CardCheck != nil {
 		if !strings.HasPrefix(in.CardCheck.BaseURL, "https://") {

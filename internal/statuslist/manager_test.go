@@ -242,3 +242,18 @@ func TestNewListWhenHalfUsed(t *testing.T) {
 }
 
 const revokeVector = "090a4c7393a95bf62a14dd516a96bbd204add753763ec521ce9485b4a09ef4dd"
+
+// Hash-domain labels never hold a zero byte (PQC's register); a list uri
+// cannot either, which keeps the revocation leaf unambiguous.
+func TestRevokeLabelAndURIsHaveNoZeroByte(t *testing.T) {
+	for _, s := range []string{RevokeLabel} {
+		for i := 0; i < len(s); i++ {
+			if s[i] == 0 {
+				t.Fatal("RevokeLabel holds a zero byte")
+			}
+		}
+	}
+	if (&Manager{Name: "n", Base: "https://s/a\x00b", Blobs: &memBlobs{}, Anch: &memAnchor{}, Log: &memLog{}}).Load() == nil {
+		t.Fatal("a base with a zero byte accepted")
+	}
+}

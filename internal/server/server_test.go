@@ -609,3 +609,28 @@ func TestCardCheckBillingCountry(t *testing.T) {
 		t.Fatal("a country was claimed although the card country differs")
 	}
 }
+
+func TestWIAStrictPerPlatform(t *testing.T) {
+	h := newHarness(t)
+	wiaFor := func(w *wallet, platform string) {
+		tok, err := jose.Sign(h.wp, "wp1", "wia+jwt", map[string]any{
+			"exp": time.Now().Add(time.Hour).Unix(), "level": "unverified", "platform": platform,
+			"wallet_version": "1.9.0", "cnf": map[string]any{"jwk": jose.ECJWK(&w.device.PublicKey)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.wia = tok
+	}
+	ios, android := newWallet(t, h.wp), newWallet(t, h.wp)
+	wiaFor(ios, "ios")
+	wiaFor(android, "android")
+	// Before any platform is strict, unverified WIAs are counted, not refused.
+	h.attest(ios, "oidc_id_token", map[string]any{"provider": "google", "id_token": h.googleToken(ios, nil)}, 200)
+	if c := h.srv.wiaPolicy.TakeCounts(); len(c) != 1 || c[0] != "ios 1.9.0 1" {
+		t.Fatalf("counts %v", c)
+	}
+	h.post("/configure", map[string]any{"wia_strict_platforms": []string{"ios"}}, 200)
+	h.attest(ios, "oidc_id_token", map[string]any{"provider": "google", "id_token": h.googleToken(ios, nil)}, 401)
+	h.attest(android, "oidc_id_token", map[string]any{"provider": "google", "id_token": h.googleToken(android, nil)}, 200)
+	h.post("/configure", map[string]any{"wia_strict_platforms": []string{"windows"}}, 400)
+}

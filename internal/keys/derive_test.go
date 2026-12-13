@@ -197,7 +197,7 @@ func TestDeriveNonceKeyVector(t *testing.T) {
 // apart from label || 0x01 (signature profile, key-derivation register).
 func TestLabelsHaveNoZeroByte(t *testing.T) {
 	seen := map[string]bool{}
-	for _, l := range []string{LabelES256, LabelMLDSA65, LabelCNonce} {
+	for _, l := range []string{LabelES256, LabelMLDSA65, LabelCNonce, LabelIssuance} {
 		if bytes.IndexByte([]byte(l), 0) >= 0 || l == "" {
 			t.Errorf("label %q holds a zero byte or is empty", l)
 		}

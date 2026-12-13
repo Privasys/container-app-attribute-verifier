@@ -189,3 +189,10 @@ func TestRecordFailures(t *testing.T) {
 		t.Fatalf("after a failed advance: %v", err)
 	}
 }
+
+// Hash-domain labels never hold a zero byte (PQC's register).
+func TestChainLabelHasNoZeroByte(t *testing.T) {
+	if ChainLabel == "" || bytes.IndexByte([]byte(ChainLabel), 0) >= 0 {
+		t.Fatal("ChainLabel holds a zero byte")
+	}
+}

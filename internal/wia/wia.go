@@ -50,22 +50,33 @@ func (j JWKS) Validate() error {
 const Typ = "wia+jwt"
 
 type claims struct {
-	Exp json.Number `json:"exp"`
+	Exp           json.Number `json:"exp"`
+	Level         string      `json:"level"`
+	Platform      string      `json:"platform"`
+	WalletVersion string      `json:"wallet_version"`
 	Cnf struct {
 		JWK jose.JWK `json:"jwk"`
 	} `json:"cnf"`
 }
 
+// Info is what a verified WIA states.
+type Info struct {
+	Device        jose.JWK
+	Level         string
+	Platform      string
+	WalletVersion string
+}
+
 // Verify checks token against the JWKS and that it binds device.
-func Verify(j JWKS, token string, device *ecdsa.PublicKey, now time.Time) error {
-	cnf, err := Device(j, token, now)
+func Verify(j JWKS, token string, device *ecdsa.PublicKey, now time.Time) (*Info, error) {
+	info, err := Attest(j, token, now)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !jose.SameECKey(cnf, jose.ECJWK(device)) {
-		return errors.New("wia: cnf.jwk is not the device key that signed the request")
+	if !jose.SameECKey(info.Device, jose.ECJWK(device)) {
+		return nil, errors.New("wia: cnf.jwk is not the device key that signed the request")
 	}
-	return nil
+	return info, nil
 }
 
 // Device checks token against the JWKS and returns the device key it names,
@@ -73,17 +84,26 @@ func Verify(j JWKS, token string, device *ecdsa.PublicKey, now time.Time) error 
 // itself creates nothing bound to the device (asking for a mail code), so a
 // biometric prompt for the hardware key is not worth it there.
 func Device(j JWKS, token string, now time.Time) (jose.JWK, error) {
+	info, err := Attest(j, token, now)
+	if err != nil {
+		return jose.JWK{}, err
+	}
+	return info.Device, nil
+}
+
+// Attest checks token against the JWKS and returns what it states.
+func Attest(j JWKS, token string, now time.Time) (*Info, error) {
 	if token == "" {
-		return jose.JWK{}, errors.New("a Wallet Instance Attestation is required")
+		return nil, errors.New("a Wallet Instance Attestation is required")
 	}
 	p, err := jose.Parse(token)
 	if err != nil {
-		return jose.JWK{}, fmt.Errorf("wia: %w", err)
+		return nil, fmt.Errorf("wia: %w", err)
 	}
 	// The wallet-provider keys also sign privasys.id's iOS key attestation
 	// statements; the typ keeps the two apart, both ways.
 	if p.Header.Typ != Typ {
-		return jose.JWK{}, errors.New("wia: not a Wallet Instance Attestation")
+		return nil, errors.New("wia: not a Wallet Instance Attestation")
 	}
 	var key *jose.JWK
 	for i := range j.Keys {
@@ -95,25 +115,25 @@ func Device(j JWKS, token string, now time.Time) (jose.JWK, error) {
 		}
 	}
 	if key == nil {
-		return jose.JWK{}, errors.New("wia: no wallet-provider key matches")
+		return nil, errors.New("wia: no wallet-provider key matches")
 	}
 	pub, err := key.Public()
 	if err != nil {
-		return jose.JWK{}, err
+		return nil, err
 	}
 	if err := p.Verify(pub); err != nil {
-		return jose.JWK{}, fmt.Errorf("wia: %w", err)
+		return nil, fmt.Errorf("wia: %w", err)
 	}
 	var c claims
 	if err := p.Claims(&c); err != nil {
-		return jose.JWK{}, errors.New("wia: unreadable claims")
+		return nil, errors.New("wia: unreadable claims")
 	}
 	exp, err := c.Exp.Int64()
 	if err != nil || exp < now.Unix() {
-		return jose.JWK{}, errors.New("wia: expired or without exp")
+		return nil, errors.New("wia: expired or without exp")
 	}
 	if _, err := c.Cnf.JWK.Public(); err != nil {
-		return jose.JWK{}, errors.New("wia: cnf.jwk is not a usable key")
+		return nil, errors.New("wia: cnf.jwk is not a usable key")
 	}
-	return c.Cnf.JWK, nil
+	return &Info{Device: c.Cnf.JWK, Level: c.Level, Platform: c.Platform, WalletVersion: c.WalletVersion}, nil
 }
