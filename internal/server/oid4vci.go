@@ -17,6 +17,8 @@ import (
 	"github.com/Privasys/container-app-attribute-verifier/internal/lifetime"
 	"github.com/Privasys/container-app-attribute-verifier/internal/oid4vci"
 	"github.com/Privasys/container-app-attribute-verifier/internal/proof"
+	"github.com/Privasys/container-app-attribute-verifier/internal/receipts"
+	"github.com/Privasys/container-app-attribute-verifier/internal/statuslist"
 )
 
 // Issuance wires the OpenID4VCI endpoints (F5 section 3). Until it is set
@@ -26,6 +28,15 @@ type Issuance struct {
 	Issuer *oid4vci.Issuer
 	// Pair is the verifier's pinned key pair, which signed the source proofs.
 	Pair []jose.PinnedKey
+	// Log, Status and StatusSigner serve the public receipt-log and
+	// status-list routes (StatusSigner is the ES256 half only: the stated
+	// exception for status lists). Dev marks a dev verifier.
+	Log          *receipts.Log
+	Status       *statuslist.Manager
+	StatusSigner jose.RawSigner
+	Dev          bool
+	// Close releases the stores (tests, shutdown).
+	Close func() error
 }
 
 // credentialBodyMax bounds a credential request: three ML-DSA-65 proofs

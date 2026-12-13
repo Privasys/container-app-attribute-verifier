@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Privasys/container-app-attribute-verifier/internal/anchor"
+	"github.com/Privasys/container-app-attribute-verifier/internal/jose"
 	"os"
 	"sync"
 	"testing"
@@ -281,5 +282,27 @@ func TestVaultConflictFailsClosed(t *testing.T) {
 	n := &Manager{Name: m.Name, Base: m.Base, Blobs: m.Blobs, Anch: a, Log: m.Log}
 	if err := n.Load(); !errors.Is(err, anchor.ErrConflict) {
 		t.Fatalf("loaded under a conflict: %v", err)
+	}
+}
+
+func TestDevListsAreMarked(t *testing.T) {
+	m, _, _, _ := newManager(t)
+	s := testSigner()
+	for _, dev := range []bool{false, true} {
+		m.Dev = dev
+		toks, err := m.Tokens(s, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tok := range toks {
+			p, err := jose.Parse(tok)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pl Payload
+			if err := p.Claims(&pl); err != nil || pl.Dev != dev {
+				t.Fatalf("dev %v: payload dev %v (%v)", dev, pl.Dev, err)
+			}
+		}
 	}
 }

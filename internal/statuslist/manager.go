@@ -67,6 +67,8 @@ type Manager struct {
 	Log   RevocationLog
 	// Alert is told when the state stops matching its anchor.
 	Alert func(error)
+	// Dev marks every list token as a dev verifier's.
+	Dev bool
 
 	mu      sync.Mutex
 	version uint64
@@ -296,7 +298,7 @@ func (m *Manager) Tokens(s jose.RawSigner, now time.Time) (map[string]string, er
 	}
 	out := make(map[string]string, len(m.lists))
 	for _, l := range m.lists {
-		t, err := l.Token(s, now)
+		t, err := l.token(s, now, m.Dev)
 		if err != nil {
 			return nil, err
 		}

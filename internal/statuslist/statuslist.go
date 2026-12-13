@@ -147,10 +147,13 @@ func Decode(lst string, max int) ([]byte, error) {
 
 // Payload is the status list token's claims.
 type Payload struct {
-	Sub        string `json:"sub"`
-	Iat        int64  `json:"iat"`
-	Exp        int64  `json:"exp"`
-	TTL        int64  `json:"ttl"`
+	Sub string `json:"sub"`
+	Iat int64  `json:"iat"`
+	Exp int64  `json:"exp"`
+	TTL int64  `json:"ttl"`
+	// Dev marks a list a dev verifier signed; readers refuse it unless
+	// configured for dev (Security, 2026-12-13).
+	Dev        bool `json:"dev,omitempty"`
 	StatusList struct {
 		Bits int    `json:"bits"`
 		Lst  string `json:"lst"`
@@ -158,7 +161,9 @@ type Payload struct {
 }
 
 // Token signs the current list as a compact JWT valid for Validity.
-func (l *List) Token(s jose.RawSigner, now time.Time) (string, error) {
+func (l *List) Token(s jose.RawSigner, now time.Time) (string, error) { return l.token(s, now, false) }
+
+func (l *List) token(s jose.RawSigner, now time.Time, dev bool) (string, error) {
 	l.mu.Lock()
 	bits := append([]byte(nil), l.revoked...)
 	l.mu.Unlock()
@@ -167,6 +172,7 @@ func (l *List) Token(s jose.RawSigner, now time.Time) (string, error) {
 		return "", err
 	}
 	p := Payload{Sub: l.uri, Iat: now.Unix(), Exp: now.Add(Validity).Unix(), TTL: int64(TTL / time.Second)}
+	p.Dev = dev
 	p.StatusList.Bits = 1
 	p.StatusList.Lst = lst
 	return jose.SignCompact(s, Typ, p)
