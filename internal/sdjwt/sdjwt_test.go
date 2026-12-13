@@ -273,7 +273,7 @@ func withValid(m map[string]any) map[string]any {
 	base := map[string]any{
 		"iss": "https://verifier", "vct": "privasys:email",
 		"iat": now.Add(-time.Hour).Unix(), "exp": now.Add(24 * time.Hour).Unix(),
-		"status": map[string]any{"idx": 4242, "uri": "https://status.example/1"},
+		"status": map[string]any{"status_list": map[string]any{"idx": 4242, "uri": "https://status.example/1"}},
 	}
 	for k, v := range m {
 		base[k] = v
@@ -296,17 +296,18 @@ func TestValidityClaims(t *testing.T) {
 	}
 	del := func(k string) map[string]any { m := withValid(nil); delete(m, k); return m }
 	cases := map[string]map[string]any{
-		"other issuer":    withValid(map[string]any{"iss": "https://evil"}),
-		"other vct":       withValid(map[string]any{"vct": "privasys:age"}),
-		"no exp":          del("exp"),
-		"past exp":        withValid(map[string]any{"exp": now.Add(-time.Hour).Unix()}),
-		"exp a string":    withValid(map[string]any{"exp": "tomorrow"}),
-		"nbf in future":   withValid(map[string]any{"nbf": now.Add(time.Hour).Unix()}),
-		"iat in future":   withValid(map[string]any{"iat": now.Add(time.Hour).Unix()}),
-		"no status":       del("status"),
-		"status idx str":  withValid(map[string]any{"status": map[string]any{"idx": "1", "uri": "https://s/1"}}),
-		"status http":     withValid(map[string]any{"status": map[string]any{"idx": 1, "uri": "http://s/1"}}),
-		"status negative": withValid(map[string]any{"status": map[string]any{"idx": -1, "uri": "https://s/1"}}),
+		"other issuer":            withValid(map[string]any{"iss": "https://evil"}),
+		"other vct":               withValid(map[string]any{"vct": "privasys:age"}),
+		"no exp":                  del("exp"),
+		"past exp":                withValid(map[string]any{"exp": now.Add(-time.Hour).Unix()}),
+		"exp a string":            withValid(map[string]any{"exp": "tomorrow"}),
+		"nbf in future":           withValid(map[string]any{"nbf": now.Add(time.Hour).Unix()}),
+		"iat in future":           withValid(map[string]any{"iat": now.Add(time.Hour).Unix()}),
+		"no status":               del("status"),
+		"status idx str":          withValid(map[string]any{"status": map[string]any{"status_list": map[string]any{"idx": "1", "uri": "https://s/1"}}}),
+		"status http":             withValid(map[string]any{"status": map[string]any{"status_list": map[string]any{"idx": 1, "uri": "http://s/1"}}}),
+		"status negative":         withValid(map[string]any{"status": map[string]any{"status_list": map[string]any{"idx": -1, "uri": "https://s/1"}}}),
+		"flat status (old shape)": withValid(map[string]any{"status": map[string]any{"idx": 1, "uri": "https://s/1"}}),
 	}
 	for name, m := range cases {
 		if _, err := Verify(sign(m, nil), policy(p), expect()); err == nil {

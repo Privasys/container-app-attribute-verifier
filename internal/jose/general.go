@@ -319,3 +319,22 @@ func strictValue(dec *json.Decoder) error {
 	}
 	return nil
 }
+
+// SignCompact signs payload as a compact JWS with one RawSigner (so its gate
+// runs), the header carrying alg, typ and kid.
+func SignCompact(s RawSigner, typ string, payload any) (string, error) {
+	h, err := json.Marshal(Header{Alg: s.Alg(), Typ: typ, Kid: s.Kid()})
+	if err != nil {
+		return "", err
+	}
+	p, err := Canonical(payload)
+	if err != nil {
+		return "", err
+	}
+	input := B64(h) + "." + B64(p)
+	sig, err := s.SignRaw([]byte(input))
+	if err != nil {
+		return "", err
+	}
+	return input + "." + B64(sig), nil
+}

@@ -278,8 +278,9 @@ type Expect struct {
 	Vct  string
 	Now  time.Time
 	Skew time.Duration
-	// Status requires a status claim {idx: integer, uri: https URL}; the
-	// lookup itself stays with the caller.
+	// Status requires the Token Status List claim (draft-ietf-oauth-status-list
+	// section 6.2): status.status_list = {idx: non-negative integer, uri:
+	// https URL}. The lookup itself stays with the caller (StatusRef).
 	Status bool
 }
 
@@ -329,9 +330,13 @@ func checkClaims(claims map[string]any, want Expect) error {
 		return errors.New("sdjwt: iat in the future")
 	}
 	if want.Status {
-		st, ok := claims["status"].(map[string]any)
+		outer, ok := claims["status"].(map[string]any)
 		if !ok {
 			return errors.New("sdjwt: no status")
+		}
+		st, ok := outer["status_list"].(map[string]any)
+		if !ok {
+			return errors.New("sdjwt: no status_list in status")
 		}
 		if _, ok, err := claimInt(st, "idx"); err != nil || !ok {
 			return errors.New("sdjwt: status idx is not an integer")
@@ -369,4 +374,22 @@ func noNestedSD(v any) error {
 		}
 	}
 	return nil
+}
+
+// StatusRef returns a verified credential's status list reference.
+func StatusRef(c *Credential) (idx int64, uri string, err error) {
+	outer, _ := c.Claims["status"].(map[string]any)
+	st, _ := outer["status_list"].(map[string]any)
+	if st == nil {
+		return 0, "", errors.New("sdjwt: no status_list")
+	}
+	i, ok, err := claimInt(st, "idx")
+	if err != nil || !ok || i < 0 {
+		return 0, "", errors.New("sdjwt: bad status idx")
+	}
+	uri, _ = st["uri"].(string)
+	if !strings.HasPrefix(uri, "https://") {
+		return 0, "", errors.New("sdjwt: status uri is not https")
+	}
+	return i, uri, nil
 }
