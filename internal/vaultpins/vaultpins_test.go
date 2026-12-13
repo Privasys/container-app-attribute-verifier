@@ -40,9 +40,23 @@ func TestParse(t *testing.T) {
 		"vault-v0.63.0 " + mrA[:62],
 		"vault-v0.63.0 " + mrA + "\nvault-v0.63.0 " + mrB,
 		"vault-v0.63.0 " + mrA + "\nvault-v0.64.0 " + mrA,
+		"vault-v0.61.9 " + mrA,
+		"vault-v0.9.0 " + mrA,
+		"vault-v0.1234567.0 " + mrA,
 	} {
 		if _, err := Parse(bad); err == nil {
 			t.Fatalf("accepted %q", bad)
+		}
+	}
+}
+
+func TestFloor(t *testing.T) {
+	for tag, want := range map[string]bool{
+		"vault-v0.62.0": true, "vault-v0.62.1": true, "vault-v0.100.0": true, "vault-v1.0.0": true,
+		"vault-v0.61.99": false, "vault-v0.9.9": false, "vault-v0.0.0": false, "nonsense": false,
+	} {
+		if atLeastFloor(tag) != want {
+			t.Fatalf("%s: got %v", tag, !want)
 		}
 	}
 }

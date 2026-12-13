@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -24,9 +25,31 @@ type Pin struct {
 }
 
 var (
-	tagRE = regexp.MustCompile(`^vault-v[0-9]+\.[0-9]+\.[0-9]+$`)
+	tagRE = regexp.MustCompile(`^vault-v([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})$`)
 	hexRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
+
+// MinRelease is the oldest vault release that may be pinned: earlier builds
+// predate the fixes the verifier relies on. It does not rest on how old
+// releases are labelled on GitHub; CI's prerelease check comes on top.
+const MinRelease = "vault-v0.62.0"
+
+var minVersion = [3]int{0, 62, 0}
+
+// atLeastFloor reports whether a well-formed tag is MinRelease or later.
+func atLeastFloor(tag string) bool {
+	m := tagRE.FindStringSubmatch(tag)
+	if m == nil {
+		return false
+	}
+	for i := 0; i < 3; i++ {
+		v, _ := strconv.Atoi(m[i+1])
+		if v != minVersion[i] {
+			return v > minVersion[i]
+		}
+	}
+	return true
+}
 
 // Parse reads a pin list: comment lines start with #, every other non-blank
 // line is "<tag> <mrenclave>". Duplicate tags or measurements are refused.
@@ -42,6 +65,9 @@ func Parse(text string) ([]Pin, error) {
 		f := strings.Fields(line)
 		if len(f) != 2 || !tagRE.MatchString(f[0]) || !hexRE.MatchString(f[1]) {
 			return nil, fmt.Errorf("vaultpins: line %d is not \"vault-vX.Y.Z <64 lowercase hex>\"", n)
+		}
+		if !atLeastFloor(f[0]) {
+			return nil, fmt.Errorf("vaultpins: line %d names a vault release before %s", n, MinRelease)
 		}
 		if tags[f[0]] || mrs[f[1]] {
 			return nil, fmt.Errorf("vaultpins: line %d repeats a release or a measurement", n)
