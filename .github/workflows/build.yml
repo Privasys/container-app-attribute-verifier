@@ -41,6 +41,27 @@ jobs:
       # The dev-keys build (images tagged -dev only) is tested too.
       - name: Test (devkeys build)
         run: go vet -tags devkeys ./... && go test -race -tags devkeys ./internal/keys/...
+      # Every compiled vault pin must equal the MRENCLAVE asset of the
+      # enclave-vaults release it names, and that release must not be a
+      # prerelease (pre-fix vault builds are published as prereleases).
+      - name: Check the vault pins against their releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          check() {
+            list=$1 asset=$2
+            sed "/^[[:space:]]*#/d" "internal/vaultpins/$list" | while read -r tag mr _; do
+              [ -n "$tag" ] || continue
+              pre=$(gh release view "$tag" -R Privasys/enclave-vaults --json isPrerelease -q .isPrerelease)
+              if [ "$pre" != "false" ]; then echo "::error::$list: $tag is a prerelease or missing"; exit 1; fi
+              got=$(gh release download "$tag" -R Privasys/enclave-vaults -p "$asset" -O - | tr -d '[:space:]')
+              if [ "$got" != "$mr" ]; then echo "::error::$list: $tag $asset is $got, not $mr"; exit 1; fi
+              echo "✓ $list $tag"
+            done
+          }
+          check prod.txt mrenclave.txt
+          check dev.txt mrenclave.dev.txt
       - name: Check formatting
         run: |
           unformatted=$(gofmt -l .)

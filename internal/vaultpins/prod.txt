@@ -1,0 +1,6 @@
+# Vault builds this verifier's production binary accepts, one per line:
+# <enclave-vaults release tag> <MRENCLAVE, 64 lowercase hex>
+# Each line must equal that release's mrenclave.txt asset, and the release
+# must not be a prerelease (CI checks both). Empty: no vault is accepted,
+# so issuance stays off. A new vault group takes F5 traffic only after an
+# AV release that lists its build here.
