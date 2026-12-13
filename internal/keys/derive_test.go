@@ -207,3 +207,14 @@ func TestLabelsHaveNoZeroByte(t *testing.T) {
 		seen[l] = true
 	}
 }
+
+// HMAC-SHA256(0x0b x 32, "privasys-verifier-issuance-v1" || 0x01), by openssl.
+func TestDeriveIssuanceKeyVector(t *testing.T) {
+	k, err := DeriveIssuanceKey(testMac(vectorKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := hex.EncodeToString(k[:]); got != "fdb89982f67847dcbb935ebbf8df09160671342288f107d9fe97fda5235ae558" {
+		t.Fatalf("issuance key %s", got)
+	}
+}

@@ -15,26 +15,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Privasys/container-app-attribute-verifier/internal/anchor"
 	"github.com/Privasys/container-app-attribute-verifier/internal/jose"
 )
 
-// Blobs is replicated storage outside the enclave. Integrity does not come
-// from it: every state is checked against the vault anchor.
-type Blobs interface {
-	Get(name string) ([]byte, error) // os.ErrNotExist (wrapped) when absent
-	Put(name string, data []byte) error
-}
-
-// Anchor keeps the latest (version, hash) of a state in the vault, where
-// the host cannot roll it back.
-type Anchor interface {
-	// Load returns the anchored version and hash; ok is false when nothing
-	// was ever anchored under name.
-	Load(name string) (version uint64, hash [32]byte, ok bool, err error)
-	// Advance moves name from version from to from+1 with hash, and fails
-	// if the anchored version is not from (compare and set).
-	Advance(name string, from uint64, hash [32]byte) error
-}
+// Blobs and Anchor are the shared halves of anchored state.
+type (
+	Blobs  = anchor.Blobs
+	Anchor = anchor.Anchor
+)
 
 // RevocationLog takes one receipt-log leaf per revocation.
 type RevocationLog interface {
