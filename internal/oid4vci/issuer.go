@@ -4,6 +4,7 @@
 package oid4vci
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,22 +86,17 @@ type Issuer struct {
 	// locks serialises count-then-record per source within this instance.
 	// Across instances the cap can overshoot by at most (instances - 1) x
 	// PoolSize per 24 h; it is anti-abuse, so that bound is accepted.
-	locksMu sync.Mutex
-	locks   map[string]*sync.Mutex
+	// A fixed set of striped locks, chosen by a hash of the jti, so a flood of
+	// distinct sources cannot grow memory. Two sources may share a stripe;
+	// that only serialises them.
+	locks [lockStripes]sync.Mutex
 }
 
+const lockStripes = 256
+
 func (is *Issuer) lockFor(jti string) *sync.Mutex {
-	is.locksMu.Lock()
-	defer is.locksMu.Unlock()
-	if is.locks == nil {
-		is.locks = map[string]*sync.Mutex{}
-	}
-	m, ok := is.locks[jti]
-	if !ok {
-		m = &sync.Mutex{}
-		is.locks[jti] = m
-	}
-	return m
+	h := sha256.Sum256([]byte(jti))
+	return &is.locks[h[0]]
 }
 
 // ProofWithAttestation is one requested credential: a proof JWT and the
