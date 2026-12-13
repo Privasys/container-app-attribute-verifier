@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/Privasys/container-app-attribute-verifier/internal/jose"
@@ -51,6 +52,8 @@ type KeyAttestor interface {
 // the allocation durable (anchored) before it returns.
 type StatusAllocator interface {
 	Allocate() (idx int, uri string, err error)
+	// Revoke marks an allocated index invalid, durably.
+	Revoke(idx int, uri string) error
 }
 
 // IssuanceRecord counts and records issuance per source proof.
@@ -78,6 +81,26 @@ type Issuer struct {
 	Log     ReceiptLog
 	Now     func() time.Time
 	Skew    time.Duration
+
+	// locks serialises count-then-record per source within this instance.
+	// Across instances the cap can overshoot by at most (instances - 1) x
+	// PoolSize per 24 h; it is anti-abuse, so that bound is accepted.
+	locksMu sync.Mutex
+	locks   map[string]*sync.Mutex
+}
+
+func (is *Issuer) lockFor(jti string) *sync.Mutex {
+	is.locksMu.Lock()
+	defer is.locksMu.Unlock()
+	if is.locks == nil {
+		is.locks = map[string]*sync.Mutex{}
+	}
+	m, ok := is.locks[jti]
+	if !ok {
+		m = &sync.Mutex{}
+		is.locks[jti] = m
+	}
+	return m
 }
 
 // ProofWithAttestation is one requested credential: a proof JWT and the
@@ -122,6 +145,9 @@ func (is *Issuer) Issue(src Source, proofs []ProofWithAttestation) ([]json.RawMe
 		}
 		keys = append(keys, *hk)
 	}
+	l := is.lockFor(src.JTI)
+	l.Lock()
+	defer l.Unlock()
 	n, err := is.Record.CountSince(src.JTI, now.Add(-24*time.Hour))
 	if err != nil {
 		return nil, err
@@ -130,11 +156,27 @@ func (is *Issuer) Issue(src Source, proofs []ProofWithAttestation) ([]json.RawMe
 		return nil, ErrCap
 	}
 	out := make([]json.RawMessage, 0, len(keys))
+	// Indices allocated for credentials that never leave are revoked, so the
+	// status list never shows them as live.
+	type alloc struct {
+		idx int
+		uri string
+	}
+	var allocated []alloc
+	ok := false
+	defer func() {
+		if !ok {
+			for _, a := range allocated {
+				_ = is.Status.Revoke(a.idx, a.uri)
+			}
+		}
+	}()
 	for _, hk := range keys {
 		idx, uri, err := is.Status.Allocate()
 		if err != nil {
 			return nil, err
 		}
+		allocated = append(allocated, alloc{idx, uri})
 		g, err := Build(Spec{
 			Iss: is.Iss, Vct: is.Vct, Holder: hk, Attributes: src.Attributes,
 			Lifetime: src.Lifetime, DocExpiry: src.DocExpiry,
@@ -156,6 +198,7 @@ func (is *Issuer) Issue(src Source, proofs []ProofWithAttestation) ([]json.RawMe
 		}
 		out = append(out, raw)
 	}
+	ok = true
 	return out, nil
 }
 

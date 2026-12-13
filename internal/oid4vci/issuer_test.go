@@ -5,6 +5,7 @@ package oid4vci
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,8 @@ type fakeAttest struct {
 }
 
 func (f *fakeAttest) Check(k HolderKey, nonce, att string) error {
+	attestMu.Lock()
+	defer attestMu.Unlock()
 	f.nonces = append(f.nonces, nonce)
 	if att == "" {
 		return errors.New("no attestation")
@@ -25,11 +28,24 @@ func (f *fakeAttest) Check(k HolderKey, nonce, att string) error {
 	return f.refuse
 }
 
-type fakeStatus struct{ next int }
+type fakeStatus struct {
+	mu      sync.Mutex
+	next    int
+	revoked []int
+}
 
 func (f *fakeStatus) Allocate() (int, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.next += 1000
 	return f.next, "https://verifier.privasys.org/status/1", nil
+}
+
+func (f *fakeStatus) Revoke(idx int, uri string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.revoked = append(f.revoked, idx)
+	return nil
 }
 
 type rec struct {
@@ -38,9 +54,14 @@ type rec struct {
 	at  time.Time
 }
 
-type fakeRecord struct{ recs []rec }
+type fakeRecord struct {
+	mu   sync.Mutex
+	recs []rec
+}
 
 func (f *fakeRecord) CountSince(jti string, t time.Time) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	n := 0
 	for _, r := range f.recs {
 		if r.jti == jti && !r.at.Before(t) {
@@ -50,16 +71,25 @@ func (f *fakeRecord) CountSince(jti string, t time.Time) (int, error) {
 	return n, nil
 }
 func (f *fakeRecord) Record(jti string, idx int, uri string, at time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.recs = append(f.recs, rec{jti, idx, at})
 	return nil
 }
 
 type fakeLog struct {
-	digests [][32]byte
-	fail    error
+	mu        sync.Mutex
+	digests   [][32]byte
+	fail      error
+	failAfter int
 }
 
 func (f *fakeLog) Append(d [32]byte) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failAfter > 0 && len(f.digests) >= f.failAfter {
+		return 0, errors.New("log full")
+	}
 	if f.fail != nil {
 		return 0, f.fail
 	}
@@ -180,5 +210,53 @@ func TestIssueRefusalsIssueNothing(t *testing.T) {
 	log.fail = errors.New("anchor down")
 	if creds, err := is.Issue(source(), proofsFor(t, is, ecPhone())); err == nil || creds != nil {
 		t.Fatal("a credential was returned without being logged")
+	}
+}
+
+var attestMu sync.Mutex
+
+// Two parallel requests at 19 end at 20, never 21.
+func TestCapHoldsUnderConcurrency(t *testing.T) {
+	is, _, recs, _ := issuerFor(t)
+	for i := 0; i < DailyCap-1; i++ {
+		recs.recs = append(recs.recs, rec{"proof-1", i, now})
+	}
+	a := proofsFor(t, is, ecPhone())
+	b := proofsFor(t, is, mlPhone())
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, ps := range [][]ProofWithAttestation{a, b} {
+		wg.Add(1)
+		go func(i int, ps []ProofWithAttestation) {
+			defer wg.Done()
+			_, errs[i] = is.Issue(source(), ps)
+		}(i, ps)
+	}
+	wg.Wait()
+	n, _ := recs.CountSince("proof-1", now.Add(-time.Hour))
+	if n != DailyCap {
+		t.Fatalf("ended at %d, want %d", n, DailyCap)
+	}
+	if (errs[0] == nil) == (errs[1] == nil) {
+		t.Fatalf("want exactly one refusal, got %v and %v", errs[0], errs[1])
+	}
+}
+
+// A request failing after some indices were allocated revokes them.
+func TestUnreturnedIndicesAreRevoked(t *testing.T) {
+	is, _, _, log := issuerFor(t)
+	st := is.Status.(*fakeStatus)
+	log.failAfter = 1
+	if creds, err := is.Issue(source(), proofsFor(t, is, ecPhone(), mlPhone())); err == nil || creds != nil {
+		t.Fatal("a failed request returned credentials")
+	}
+	if len(st.revoked) != 2 {
+		t.Fatalf("%d indices revoked, want both allocated", len(st.revoked))
+	}
+	// A successful request revokes nothing.
+	is2, _, _, _ := issuerFor(t)
+	st2 := is2.Status.(*fakeStatus)
+	if _, err := is2.Issue(source(), proofsFor(t, is2, ecPhone())); err != nil || len(st2.revoked) != 0 {
+		t.Fatalf("a successful request: %v, revoked %d", err, len(st2.revoked))
 	}
 }
