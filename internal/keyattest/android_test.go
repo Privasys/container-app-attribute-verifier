@@ -13,6 +13,8 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
+	"encoding/pem"
 	"encoding/base64"
 	"errors"
 	"math/big"
@@ -257,5 +259,28 @@ func TestStatusList(t *testing.T) {
 	}
 	if _, err := ParseStatus([]byte(`{}`)); err == nil {
 		t.Fatal("a list with no entries parsed")
+	}
+}
+
+// The roots and the wallet's signing digest are pinned by value, matching
+// privasys.id's copies (Auth SDK, 2026-12-13): a change on either side
+// fails a test. Hashes are of each certificate's DER, not the file.
+func TestPinnedRootsAndDigestMatchPrivasysID(t *testing.T) {
+	want := map[string]string{
+		"rsa-2022": "cedb1cb6dc896ae5ec797348bce9286753c2b38ee71ce0fbe34a9a1248800dfc",
+		"ec-2025":  "6d9db4ce6c5c0b293166d08986e05774a8776ceb525d9e4329520de12ba4bcc0",
+	}
+	for name, pemBytes := range map[string][]byte{"rsa-2022": googleRootRSA, "ec-2025": googleRootEC} {
+		b, _ := pem.Decode(pemBytes)
+		if b == nil {
+			t.Fatalf("%s does not decode", name)
+		}
+		d := sha256.Sum256(b.Bytes)
+		if hex.EncodeToString(d[:]) != want[name] {
+			t.Errorf("%s: %x", name, d)
+		}
+	}
+	if hex.EncodeToString(WalletSigningDigest) != "5ee508e504e1f256c521beb8e4170d1a13cc9a3311df256072d33ae5eacd9f64" {
+		t.Error("wallet signing digest changed")
 	}
 }
