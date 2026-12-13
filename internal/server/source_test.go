@@ -1,0 +1,85 @@
+// Copyright (c) Privasys. All rights reserved.
+// Licensed under the GNU Affero General Public License v3.0. See LICENSE.
+
+package server
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/Privasys/container-app-attribute-verifier/internal/holder"
+	"github.com/Privasys/container-app-attribute-verifier/internal/jose"
+	"github.com/Privasys/container-app-attribute-verifier/internal/proof"
+)
+
+func sourceOf(t *testing.T, out map[string]any) json.RawMessage {
+	t.Helper()
+	ps := out["proofs"].([]any)
+	first, _ := json.Marshal(ps[0].(map[string]any)["proof"])
+	for _, p := range ps[1:] {
+		raw, _ := json.Marshal(p.(map[string]any)["proof"])
+		if string(raw) != string(first) {
+			t.Fatal("the entries of one check carry different proofs")
+		}
+	}
+	return first
+}
+
+func TestAttestAfterCutOffIssuesOneSourceProof(t *testing.T) {
+	h := newHarness(t)
+	w := newWallet(t, h.wp)
+	// A pre-release proof, made before the cut-off, for the 409 check below.
+	legacy := proofsOf(t, h.attest(w, "oidc_id_token", map[string]any{"provider": "google", "id_token": h.googleToken(w, nil)}, 200))["email"]["proof"].(string)
+
+	p := testPair(t)
+	h.srv.o.Pair = p
+	out := h.attest(w, "oidc_id_token", map[string]any{"provider": "google", "id_token": h.googleToken(w, nil)}, 200)
+	if ps := proofsOf(t, out); ps["email"]["value"] != "alice@example.com" || ps["name"] == nil {
+		t.Fatalf("entries: %v", ps)
+	}
+	raw := sourceOf(t, out)
+	v, err := proof.VerifySource(raw, p.Pinned(), "https://av.test", time.Now(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := holder.DeviceBinding(jose.SEC1(&w.device.PublicKey))
+	if v.Source != "google" || v.Attributes["email"].Value != "alice@example.com" || v.Holder.Commitment != w.commitment() || v.Holder.Device != dev {
+		t.Fatalf("source proof: %+v", v)
+	}
+	// A third party sees no jti, holder or evidence without the disclosures.
+	if third, err := proof.VerifySource(raw, p.Pinned(), "https://av.test", time.Now(), false); err != nil || third.Source != "google" {
+		t.Fatalf("third-party check: %v", err)
+	}
+
+	// Rebind to a new phone: same holder, new device, never a later expiry.
+	w2 := &wallet{hk: w.hk, salt: w.salt}
+	nw := newWallet(t, h.wp)
+	w2.device, w2.wia = nw.device, nw.wia
+	var obj any
+	_ = json.Unmarshal(raw, &obj)
+	out = h.attest(w2, "proof", map[string]any{"proof": obj}, 200)
+	r2, err := proof.VerifySource(sourceOf(t, out), p.Pinned(), "https://av.test", time.Now(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r2.Holder.Device == dev || r2.Holder.Device != holder.DeviceBinding(jose.SEC1(&w2.device.PublicKey)) {
+		t.Fatal("the rebound proof is not bound to the new device")
+	}
+	if r2.Exp.After(v.Exp) || r2.Evidence["rebound_from"] != v.JTI || r2.Attributes["email"].Value != "alice@example.com" {
+		t.Fatalf("rebound proof: exp %v (was %v), evidence %v", r2.Exp, v.Exp, r2.Evidence)
+	}
+
+	// Another holder cannot rebind it.
+	stranger := newWallet(t, h.wp)
+	h.attest(stranger, "proof", map[string]any{"proof": obj}, 422)
+
+	// A pre-release proof gets the 409 contract; garbage does not.
+	out = h.attest(w, "proof", map[string]any{"proof": legacy}, 409)
+	if out["code"] != "reverify" || out["artefact"] != "proof" {
+		t.Fatalf("409 body: %v", out)
+	}
+	if out := h.attest(w, "proof", map[string]any{"proof": "a.b.c"}, 422); out["code"] == "reverify" {
+		t.Fatal("garbage got reverify")
+	}
+}

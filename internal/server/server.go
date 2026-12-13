@@ -10,6 +10,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
@@ -491,10 +492,11 @@ func (s *Server) attest(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	var (
-		res      *sources.Result
-		rebound  *proof.Proof
-		cardID   string
-		checkErr error
+		res       *sources.Result
+		rebound   *proof.Proof
+		reboundF5 *proof.VerifiedSource
+		cardID    string
+		checkErr  error
 	)
 	switch req.Kind {
 	case "oidc_id_token":
@@ -557,6 +559,34 @@ func (s *Server) attest(w http.ResponseWriter, r *http.Request) {
 		res, checkErr = cards.Check(ctx, m, checked.Commitment)
 		cardID = m.CheckID
 	case "proof":
+		if s.o.Pair != nil {
+			var m struct {
+				Proof json.RawMessage `json:"proof"`
+			}
+			if err := json.Unmarshal(req.Material, &m); err != nil {
+				writeError(w, 400, "material: "+err.Error())
+				return
+			}
+			if t := bytes.TrimSpace(m.Proof); len(t) > 0 && t[0] == '"' {
+				// A pre-release compact proof: 409 only when the retired key
+				// really signed it (plan section 8), else the ordinary refusal.
+				var tok string
+				if json.Unmarshal(t, &tok) == nil {
+					if _, err := proof.Verify(s.o.Signer, tok); err == nil {
+						writeJSON(w, http.StatusConflict, map[string]any{"error": "this proof predates the release; check the source again",
+							"code": "reverify", "artefact": "proof"})
+						return
+					}
+				}
+				writeError(w, 422, "the proof is not one this verifier signed")
+				return
+			}
+			reboundF5, checkErr = proof.VerifySource(m.Proof, s.o.Pair.Pinned(), s.issuer(r), s.o.Now(), true)
+			if checkErr == nil && !holder.Equal(reboundF5.Holder.Commitment, checked.Commitment) {
+				checkErr = errors.New("the proof belongs to another holder")
+			}
+			break
+		}
 		var m struct {
 			Proof string `json:"proof"`
 		}
@@ -583,6 +613,10 @@ func (s *Server) attest(w http.ResponseWriter, r *http.Request) {
 
 	now := s.o.Now()
 	bind := proof.Binding{Commitment: checked.Commitment, Device: checked.Device}
+	if s.o.Pair != nil {
+		s.issueSource(w, r, res, reboundF5, bind, cardID, now)
+		return
+	}
 	var proofs []proof.Proof
 	if rebound != nil {
 		p := *rebound

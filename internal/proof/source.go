@@ -48,6 +48,9 @@ type SourceProof struct {
 	Now       time.Time
 	// ReboundFrom names the proof this one replaced on a new device.
 	ReboundFrom string
+	// NotAfter, if set, caps exp: a rebound proof keeps the expiry of the
+	// proof it replaces, so moving to a new phone never extends a check.
+	NotAfter time.Time
 }
 
 // IssueSource signs a source-check proof with every signer.
@@ -59,6 +62,9 @@ func IssueSource(p SourceProof, signers []jose.RawSigner) (*jose.General, error)
 	end := time.Unix(iat, 0).Add(p.Lifetime)
 	if !p.DocExpiry.IsZero() && p.DocExpiry.Before(end) {
 		end = p.DocExpiry
+	}
+	if !p.NotAfter.IsZero() && p.NotAfter.Before(end) {
+		end = p.NotAfter
 	}
 	exp := monthFloor(end)
 	if p.Lifetime <= 0 || exp <= p.Now.Unix() {
@@ -110,6 +116,10 @@ type VerifiedSource struct {
 	Holder     Binding
 	Attributes map[string]SourceAttribute
 	Exp        time.Time
+	// Evidence and MaterialAt, when disclosed (own use), let a rebind carry
+	// them to the new proof.
+	Evidence   map[string]any
+	MaterialAt time.Time
 }
 
 // VerifySource checks a source proof under the verifier's pinned pair (both
@@ -132,6 +142,12 @@ func VerifySource(raw []byte, pair []jose.PinnedKey, iss string, now time.Time, 
 	h, _ := c.Claims["holder"].(map[string]any)
 	out.Holder.Commitment, _ = h["commitment"].(string)
 	out.Holder.Device, _ = h["device"].(string)
+	out.Evidence, _ = c.Claims["evidence"].(map[string]any)
+	if m, ok := c.Claims["material_at"].(json.Number); ok {
+		if n, err := m.Int64(); err == nil {
+			out.MaterialAt = time.Unix(n, 0)
+		}
+	}
 	if out.Source == "" {
 		return nil, errors.New("proof: the source proof names no source")
 	}
