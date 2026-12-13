@@ -168,3 +168,48 @@ func TestOnPlatformMarkers(t *testing.T) {
 		t.Error("no marker must mean off the platform")
 	}
 }
+
+// After the cut-off the gate publishes 5.4.3, 5.4.4 and (dev) 5.4.11, and
+// opens only once every one of them is on the leaf.
+func TestGateNeedsEveryExtension(t *testing.T) {
+	var mu sync.Mutex
+	refuse := platform.OIDMLDSAKey
+	got := map[string][]byte{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			OID   string `json:"oid"`
+			Value string `json:"value_b64"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		mu.Lock()
+		defer mu.Unlock()
+		if in.OID == refuse {
+			http.Error(w, "refused", http.StatusBadGateway)
+			return
+		}
+		got[in.OID], _ = base64.StdEncoding.DecodeString(in.Value)
+	}))
+	defer ts.Close()
+	att := platform.NewAttestation(platform.NewManager(ts.URL, "av", "tok"), []platform.Extension{
+		{OID: platform.OIDSigningKey, Value: []byte{1}},
+		{OID: platform.OIDMLDSAKey, Value: []byte{2}},
+		{OID: platform.OIDDevBuild, Value: []byte("dev")},
+	}, true)
+	clock := time.Unix(1_000_000, 0)
+	att.Now = func() time.Time { return clock }
+	if err := att.Require(); !errors.Is(err, platform.ErrKeyNotAttested) {
+		t.Fatalf("opened with 5.4.4 refused: %v", err)
+	}
+	mu.Lock()
+	refuse = ""
+	mu.Unlock()
+	clock = clock.Add(platform.RetryInterval)
+	if err := att.Require(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 3 || string(got[platform.OIDDevBuild]) != "dev" {
+		t.Fatalf("published %v", got)
+	}
+}

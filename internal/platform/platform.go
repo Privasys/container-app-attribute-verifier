@@ -43,6 +43,12 @@ const (
 	// public TLS; this ties it to the attested build. A relying party checks
 	// it on the same leaf as the app id (4.1) and code digest (4.2).
 	OIDSigningKey = "1.3.6.1.4.1.65230.5.4.3"
+	// OIDMLDSAKey carries SHA-256 of the raw 1,952-byte ML-DSA-65 public key
+	// of the derived pair (F5 section 2), next to 5.4.3 for its ES256 half.
+	OIDMLDSAKey = "1.3.6.1.4.1.65230.5.4.4"
+	// OIDDevBuild carries UTF-8 "dev" on a dev build (WORKLOAD_DEV_BUILD):
+	// nothing treats a verifier that publishes it as production.
+	OIDDevBuild = "1.3.6.1.4.1.65230.5.4.11"
 )
 
 // ErrKeyNotAttested refuses a signature: the signing key's digest is not
@@ -74,7 +80,7 @@ func OnPlatform(getenv func(string) string) bool {
 // the gate's (rate-limited) self-heal.
 type KeyAttestation struct {
 	m          *Manager
-	digest     []byte
+	exts       []Extension
 	onPlatform bool
 	// Now is the retry clock (tests move it by hand).
 	Now func() time.Time
@@ -117,7 +123,20 @@ func (k *KeyAttestation) notify() {
 // It is open only when the app is clearly off the platform (onPlatform false
 // and no manager); on the platform without a manager it always refuses.
 func NewKeyAttestation(m *Manager, digest []byte, onPlatform bool) *KeyAttestation {
-	return &KeyAttestation{m: m, digest: digest, onPlatform: onPlatform || m != nil, Now: time.Now}
+	return NewAttestation(m, []Extension{{OIDSigningKey, digest}}, onPlatform)
+}
+
+// Extension is one value the gate publishes on the leaf.
+type Extension struct {
+	OID   string
+	Value []byte
+}
+
+// NewAttestation returns a gate that opens only once every extension is on
+// the leaf: after the cut-off, 5.4.3 and 5.4.4 for the pair (and 5.4.11 on a
+// dev build), all published before any signature.
+func NewAttestation(m *Manager, exts []Extension, onPlatform bool) *KeyAttestation {
+	return &KeyAttestation{m: m, exts: exts, onPlatform: onPlatform || m != nil, Now: time.Now}
 }
 
 // offPlatform is the only case in which the gate is open without a publish.
@@ -131,8 +150,13 @@ func (k *KeyAttestation) Publish(ctx context.Context) error {
 	if k.m == nil {
 		return errors.New("on the platform but without manager credentials")
 	}
-	if err := k.m.SetExtension(ctx, OIDSigningKey, k.digest); err != nil {
-		return err
+	if len(k.exts) == 0 {
+		return errors.New("nothing to attest")
+	}
+	for _, e := range k.exts {
+		if err := k.m.SetExtension(ctx, e.OID, e.Value); err != nil {
+			return err
+		}
 	}
 	k.mu.Lock()
 	k.done = true
