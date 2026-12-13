@@ -128,6 +128,9 @@ func TestProductionNamesHaveNoDev(t *testing.T) {
 			t.Errorf("issuer %q accepted", bad)
 		}
 	}
+	if _, err := names("https://av.test", "dev", false); err == nil {
+		t.Error("a production instance named dev accepted")
+	}
 	for _, bad := range []string{"", "a/b", "a b"} {
 		if _, err := names("https://av.test", bad, false); err == nil {
 			t.Errorf("instance %q accepted", bad)

@@ -19,7 +19,9 @@
 package archive
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -494,4 +496,52 @@ func (a *Archive) Versions() ([]Version, error) {
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// VerifySigned checks a signed provider-key record as a holder or auditor
+// meets it in a source proof's evidence, and returns the record. The format
+// must match the era: a compact JWS only under the retired pre-release key
+// (oldKid, old), an envelope only under the pair with RecordLabel. Every
+// other combination is refused, so an old-format record cannot pass under
+// the pair, nor a sealed one under the retired key, nor a version entry as
+// a record.
+func VerifySigned(signed json.RawMessage, oldKid string, old *ecdsa.PublicKey, pair envelope.Pin) (*Record, error) {
+	t := bytes.TrimSpace(signed)
+	if len(t) == 0 {
+		return nil, errors.New("archive: no signed record")
+	}
+	var sr signedRecord
+	switch t[0] {
+	case '"':
+		var tok string
+		if err := json.Unmarshal(t, &tok); err != nil {
+			return nil, errors.New("archive: unreadable compact record")
+		}
+		if old == nil || oldKid == "" {
+			return nil, errors.New("archive: no retired key to check a compact record against")
+		}
+		parsed, err := jose.VerifyWith(tok, old, RecordTyp, &sr)
+		if err != nil || parsed.Header.Kid != oldKid {
+			return nil, errors.New("archive: a compact record verifies only under the retired key")
+		}
+	case '{':
+		var env envelope.Envelope
+		if err := json.Unmarshal(t, &env); err != nil {
+			return nil, errors.New("archive: unreadable sealed record")
+		}
+		if pair.Label != RecordLabel {
+			return nil, errors.New("archive: a sealed record is checked only under the record label")
+		}
+		body, err := envelope.Open(pair, &env)
+		if err != nil {
+			return nil, fmt.Errorf("archive: %w", err)
+		}
+		if err := json.Unmarshal(body, &sr); err != nil || sr.Source == "" || sr.Kid == "" {
+			return nil, errors.New("archive: the sealed body is not a record")
+		}
+	default:
+		return nil, errors.New("archive: a signed record is a compact JWS or an envelope")
+	}
+	r := sr.Record
+	return &r, nil
 }

@@ -58,6 +58,9 @@ func names(issuer, instance string, dev bool) (Names, error) {
 	if instance == "" || strings.ContainsAny(instance, "/\x00\n ") {
 		return Names{}, errors.New("f5: bad instance id")
 	}
+	if !dev && strings.EqualFold(instance, "dev") {
+		return Names{}, errors.New("f5: a production instance cannot be named dev")
+	}
 	scope := instance
 	if dev {
 		scope = "dev/" + instance

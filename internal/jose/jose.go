@@ -85,6 +85,9 @@ type JWK struct {
 	E string `json:"e,omitempty"`
 	// AKP (RFC 9964): the raw ML-DSA public key.
 	Pub string `json:"pub,omitempty"`
+	// Status is "retired" for a key kept only so old artefacts can be
+	// checked (F5 section 5); it signs nothing new. Not a thumbprint member.
+	Status string `json:"status,omitempty"`
 }
 
 // Public returns the key the JWK describes.

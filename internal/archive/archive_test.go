@@ -97,3 +97,57 @@ func TestArchiveSealsWithThePair(t *testing.T) {
 		t.Fatal("a version entry with its tree rewritten opened as a record")
 	}
 }
+
+// A reader accepts each format only in its own era.
+func TestVerifySignedFormatAndEra(t *testing.T) {
+	old, err := keys.LoadSigner(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pair(t)
+	pre, err := Open(ledger.NewMemBackend(), [32]byte{}, old, "sha256:old", http.DefaultClient, nil, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post, err := Open(ledger.NewMemBackend(), [32]byte{}, old, "sha256:new", http.DefaultClient, nil, time.Now,
+		WithPair(p.EnvelopeSigners(), p.ES256.Kid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &Record{Source: "google", Kid: "g1"}
+	compact, _ := pre.Sign(rec)
+	sealed, _ := post.Sign(rec)
+	cRaw, _ := json.Marshal(compact)
+	sRaw, _ := json.Marshal(sealed)
+	recPin, _ := envelope.NewPin(RecordLabel, TreeRecord, p.EnvelopeKeys()...)
+	verPin, _ := envelope.NewPin(VersionLabel, TreeVersion, p.EnvelopeKeys()...)
+	oldPub := &old.Key.PublicKey
+
+	if r, err := VerifySigned(cRaw, old.Kid, oldPub, recPin); err != nil || r.Kid != "g1" {
+		t.Fatalf("compact under the retired key: %v", err)
+	}
+	if r, err := VerifySigned(sRaw, old.Kid, oldPub, recPin); err != nil || r.Kid != "g1" {
+		t.Fatalf("sealed under the pair: %v", err)
+	}
+	// A compact record signed by the pair's ES256 half is not of its era.
+	pairCompact, _ := p.ES256.Sign(RecordTyp, map[string]any{"source": "google", "kid": "g1"})
+	pcRaw, _ := json.Marshal(pairCompact)
+	if _, err := VerifySigned(pcRaw, old.Kid, oldPub, recPin); err == nil {
+		t.Fatal("a compact record under a pair key accepted")
+	}
+	if _, err := VerifySigned(cRaw, "", nil, recPin); err == nil {
+		t.Fatal("a compact record accepted with no retired key")
+	}
+	if _, err := VerifySigned(sRaw, old.Kid, oldPub, verPin); err == nil {
+		t.Fatal("a sealed record checked under the version pin accepted")
+	}
+	vs, _ := post.Versions()
+	if _, err := VerifySigned(json.RawMessage(vs[0].Sig), old.Kid, oldPub, recPin); err == nil {
+		t.Fatal("a version entry accepted as a record")
+	}
+	for _, bad := range []string{``, `42`, `[]`, `"a.b.c"`} {
+		if _, err := VerifySigned(json.RawMessage(bad), old.Kid, oldPub, recPin); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

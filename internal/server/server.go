@@ -84,6 +84,7 @@ type Server struct {
 	discloseLimit  *ratelimit.Limiter
 	issueLimit     *ratelimit.Limiter
 	wiaPolicy      wia.Policy
+	statusTokens   statusCache
 
 	mu         sync.RWMutex
 	cfg        *Config
@@ -225,6 +226,10 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.HandleFunc("POST /oid4vci/nonce", s.issuance(s.oidNonce))
 	mux.HandleFunc("POST /oid4vci/credential", s.issuance(s.oidCredential))
+	mux.HandleFunc("GET /status/{path...}", s.issuance(s.statusList))
+	mux.HandleFunc("GET /receipts/checkpoint", s.issuance(s.checkpoint))
+	mux.HandleFunc("GET /receipts/inclusion", s.issuance(s.inclusion))
+	mux.HandleFunc("GET /receipts/consistency", s.issuance(s.consistency))
 	// Reads answer POST too: the platform's RPC proxy invokes every tool as POST.
 	mux.HandleFunc("GET /evidence/keys/{source}/{kid}", s.gated(s.evidenceKey))
 	mux.HandleFunc("POST /evidence/keys/{source}/{kid}", s.gated(s.evidenceKey))
@@ -294,6 +299,12 @@ func (s *Server) issuer(r *http.Request) string {
 }
 
 func (s *Server) jwks(w http.ResponseWriter, r *http.Request) {
+	if p := s.o.Pair; p != nil {
+		old := s.o.Signer.Public()
+		old.Status = "retired"
+		writeJSON(w, 200, map[string]any{"keys": []jose.JWK{p.ES256.Public(), p.MLDSA.Public(), old}})
+		return
+	}
 	writeJSON(w, 200, map[string]any{"keys": []jose.JWK{s.o.Signer.Public()}})
 }
 
