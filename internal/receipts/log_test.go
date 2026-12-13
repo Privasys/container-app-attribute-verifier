@@ -220,3 +220,55 @@ func TestCheckpointGate(t *testing.T) {
 		t.Fatal("a checkpoint was signed by a key with no gate")
 	}
 }
+
+func TestHostInsertedRecordsAreDropped(t *testing.T) {
+	dir := t.TempDir()
+	a := &memAnchor{}
+	l, s := newLog(t, dir, a)
+	for i := 0; i < 5; i++ {
+		l.Append(d(i))
+	}
+	// The host appends a record behind the log's back, through the store.
+	evil := Digest("slipped in")
+	hashes, err := tlog.StoredHashes(5, evil[:], s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(5, evil, hashes); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l.Inclusion(evil, 6); err == nil {
+		t.Fatal("a record the verifier never appended was proved")
+	}
+	env, err := l.Checkpoint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, _ := envelope.NewPin(Label, Tree, pair(t).EnvelopeKeys()...)
+	body, _ := envelope.Open(pin, env)
+	if _, size, _, _, _ := ParseNote(body); size != 5 {
+		t.Fatalf("the checkpoint covers %d records, want the anchored 5", size)
+	}
+	if n, _ := s.Size(); n != 5 {
+		t.Fatalf("the store holds %d records, want 5", n)
+	}
+	// The dedupe lookup no longer vouches for it either: appending it now
+	// gives it a real, anchored index.
+	if idx, err := l.Append(evil); err != nil || idx != 5 || a.size != 6 {
+		t.Fatalf("append after the drop: %d %v (anchor %d)", idx, err, a.size)
+	}
+	s.Close()
+	// The same on reopen: a record written to the files is dropped at load.
+	s2, _ := OpenFileStore(dir)
+	h2, _ := tlog.StoredHashes(6, evil[:], s2)
+	other := Digest("again")
+	h2, _ = tlog.StoredHashes(6, other[:], s2)
+	s2.Append(6, other, h2)
+	s2.Close()
+	l3, s3 := newLog(t, dir, a)
+	defer s3.Close()
+	if n, _ := s3.Size(); n != 6 {
+		t.Fatalf("reopen kept %d records, want the anchored 6", n)
+	}
+	_ = l3
+}

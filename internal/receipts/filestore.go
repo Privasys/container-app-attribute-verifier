@@ -142,3 +142,33 @@ func (s *FileStore) Lookup(digest [32]byte) (int64, bool, error) {
 func (s *FileStore) Close() error {
 	return errors.Join(s.hashes.Close(), s.records.Close())
 }
+
+// Truncate implements Store: records from n on and their hashes are
+// dropped, synced, and removed from the index.
+func (s *FileStore) Truncate(n int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n < 0 || n > s.nRecs {
+		return errors.New("receipts: truncate beyond the store")
+	}
+	if err := s.records.Truncate(n * 32); err != nil {
+		return err
+	}
+	if err := s.records.Sync(); err != nil {
+		return err
+	}
+	h := tlog.StoredHashCount(n)
+	if err := s.hashes.Truncate(h * tlog.HashSize); err != nil {
+		return err
+	}
+	if err := s.hashes.Sync(); err != nil {
+		return err
+	}
+	for d, i := range s.index {
+		if i >= n {
+			delete(s.index, d)
+		}
+	}
+	s.nRecs, s.nHashes = n, h
+	return nil
+}

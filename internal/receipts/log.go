@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +50,8 @@ type Store interface {
 	Append(n int64, digest [32]byte, hashes []tlog.Hash) error
 	// Lookup finds a record by digest.
 	Lookup(digest [32]byte) (int64, bool, error)
+	// Truncate drops every record from n on, with its hashes.
+	Truncate(n int64) error
 }
 
 // Anchor holds the latest (size, root) outside the store.
@@ -80,8 +83,12 @@ func New(id string, store Store, anchor Anchor, signers []envelope.Signer) (*Log
 	return l, nil
 }
 
-// consistent checks that the anchored tree is a prefix of the stored one
-// and returns the stored size and root.
+// consistent brings the store to exactly the anchored tree and returns its
+// size and root. The store is writable by the host, so the verifier signs
+// and appends only over the tree it anchored itself: records beyond the
+// anchor are dropped. Their only legitimate cause is a crash between the
+// store write and anchor.Save, after which the append had failed and no
+// credential went out.
 func (l *Log) consistent() (int64, tlog.Hash, error) {
 	size, err := l.store.Size()
 	if err != nil {
@@ -93,6 +100,18 @@ func (l *Log) consistent() (int64, tlog.Hash, error) {
 	}
 	if size < asize {
 		return 0, tlog.Hash{}, fmt.Errorf("receipts: the store has %d records, the anchor %d: rollback", size, asize)
+	}
+	if size > asize {
+		log.Printf("receipts: dropping %d records beyond the anchored tree (%d)", size-asize, asize)
+		if err := l.store.Truncate(asize); err != nil {
+			return 0, tlog.Hash{}, err
+		}
+		if size, err = l.store.Size(); err != nil {
+			return 0, tlog.Hash{}, err
+		}
+		if size != asize {
+			return 0, tlog.Hash{}, errors.New("receipts: the store did not come back to the anchored size")
+		}
 	}
 	if asize > 0 {
 		h, err := tlog.TreeHash(asize, l.store)
@@ -121,14 +140,16 @@ func Digest(compact string) [32]byte { return sha256.Sum256([]byte(compact)) }
 func (l *Log) Append(digest [32]byte) (int64, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if n, ok, err := l.store.Lookup(digest); err != nil {
-		return 0, err
-	} else if ok {
-		return n, nil
-	}
+	// consistent first, so a record the host slipped in is dropped before the
+	// dedupe lookup could vouch for it.
 	n, _, err := l.consistent()
 	if err != nil {
 		return 0, err
+	}
+	if i, ok, err := l.store.Lookup(digest); err != nil {
+		return 0, err
+	} else if ok {
+		return i, nil
 	}
 	hashes, err := tlog.StoredHashes(n, digest[:], l.store)
 	if err != nil {
@@ -168,6 +189,9 @@ func (l *Log) Checkpoint() (*envelope.Envelope, error) {
 func (l *Log) Inclusion(digest [32]byte, treeSize int64) (int64, tlog.RecordProof, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if _, _, err := l.consistent(); err != nil {
+		return 0, nil, err
+	}
 	n, ok, err := l.store.Lookup(digest)
 	if err != nil {
 		return 0, nil, err
@@ -190,6 +214,9 @@ func (l *Log) Inclusion(digest [32]byte, treeSize int64) (int64, tlog.RecordProo
 func (l *Log) Consistency(older, newer int64) (tlog.TreeProof, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if _, _, err := l.consistent(); err != nil {
+		return nil, err
+	}
 	size, err := l.store.Size()
 	if err != nil {
 		return nil, err
