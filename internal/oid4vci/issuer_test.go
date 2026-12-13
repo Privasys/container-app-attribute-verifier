@@ -4,6 +4,7 @@
 package oid4vci
 
 import (
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -108,7 +109,7 @@ func issuerFor(t *testing.T) (*Issuer, *fakeAttest, *fakeRecord, *fakeLog) {
 }
 
 func source() Source {
-	return Source{JTI: "proof-1", Lifetime: 400 * 24 * time.Hour, Attributes: map[string]Attribute{
+	return Source{JTI: "proof-1", Attributes: map[string]Attribute{
 		"email": {Value: "a@example.org", Method: "proven", Source: "google"},
 	}}
 }
@@ -258,5 +259,48 @@ func TestUnreturnedIndicesAreRevoked(t *testing.T) {
 	st2 := is2.Status.(*fakeStatus)
 	if _, err := is2.Issue(source(), proofsFor(t, is2, ecPhone())); err != nil || len(st2.revoked) != 0 {
 		t.Fatalf("a successful request: %v, revoked %d", err, len(st2.revoked))
+	}
+}
+
+// The issuer takes the lifetime from the agreed table, the shortest of the
+// attributes carried, never from its caller.
+func TestIssueUsesAgreedLifetimes(t *testing.T) {
+	is, _, _, _ := issuerFor(t)
+	p := testPair(t)
+	expOf := func(src Source) (int64, error) {
+		creds, err := is.Issue(src, proofsFor(t, is, ecPhone()))
+		if err != nil {
+			return 0, err
+		}
+		c, err := sdjwt.Verify(creds[0], jose.GeneralPolicy{Typ: TypCredential, Pair: p.Pinned(), Verify: []string{p.ES256.Kid, p.MLDSA.Kid}},
+			sdjwt.Expect{Iss: issuer, Vct: vct, Now: now, Skew: time.Minute, Status: true})
+		if err != nil {
+			return 0, err
+		}
+		n, _ := c.Claims["exp"].(json.Number)
+		return n.Int64()
+	}
+	start := time.Unix(day(now), 0)
+
+	src := source()
+	got, err := expOf(src)
+	if want := month(start.Add(3 * 365 * 24 * time.Hour)); err != nil || got != want {
+		t.Fatalf("email: exp %d %v, want %d", got, err, want)
+	}
+
+	src.JTI = "proof-2"
+	src.Attributes["address"] = Attribute{Value: map[string]any{"postal_code": "SW1A 1AA"}, Method: "proven", Source: "card_bank"}
+	got, err = expOf(src)
+	if want := month(start.Add(365 * 24 * time.Hour)); err != nil || got != want {
+		t.Fatalf("email+address: exp %d %v, want %d (the shortest wins)", got, err, want)
+	}
+
+	doc := Source{JTI: "proof-3", Attributes: map[string]Attribute{"sex": {Value: "F", Method: "proven", Source: "passport"}}}
+	if _, err := expOf(doc); err == nil {
+		t.Fatal("a document attribute with no document expiry was issued")
+	}
+	unknown := Source{JTI: "proof-4", Attributes: map[string]Attribute{"shoe_size": {Value: "9", Method: "proven", Source: "x"}}}
+	if _, err := expOf(unknown); err == nil {
+		t.Fatal("an attribute with no agreed lifetime was issued")
 	}
 }

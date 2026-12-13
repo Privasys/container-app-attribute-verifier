@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Privasys/container-app-attribute-verifier/internal/jose"
+	"github.com/Privasys/container-app-attribute-verifier/internal/lifetime"
 	"github.com/Privasys/container-app-attribute-verifier/internal/receipts"
 )
 
@@ -38,8 +39,10 @@ type Source struct {
 	// revoked together.
 	JTI        string
 	Attributes map[string]Attribute
-	Lifetime   time.Duration
-	DocExpiry  time.Time
+	// DocExpiry is the ID document's own expiry, required when any
+	// attribute comes from a document. The lifetime itself is never taken
+	// from the caller: Issue reads it from the lifetime table.
+	DocExpiry time.Time
 }
 
 // KeyAttestor checks a holder key's hardware attestation (Android key
@@ -116,6 +119,14 @@ func (is *Issuer) Issue(src Source, proofs []ProofWithAttestation) ([]json.RawMe
 	if len(proofs) > PoolSize {
 		return nil, ErrTooManyProofs
 	}
+	names := make([]string, 0, len(src.Attributes))
+	for a := range src.Attributes {
+		names = append(names, a)
+	}
+	life, err := lifetime.Check(names, src.DocExpiry)
+	if err != nil {
+		return nil, err
+	}
 	now := is.Now()
 	keys := make([]HolderKey, 0, len(proofs))
 	seen := map[string]bool{}
@@ -175,7 +186,7 @@ func (is *Issuer) Issue(src Source, proofs []ProofWithAttestation) ([]json.RawMe
 		allocated = append(allocated, alloc{idx, uri})
 		g, err := Build(Spec{
 			Iss: is.Iss, Vct: is.Vct, Holder: hk, Attributes: src.Attributes,
-			Lifetime: src.Lifetime, DocExpiry: src.DocExpiry,
+			Lifetime: life, DocExpiry: src.DocExpiry,
 			StatusIdx: idx, StatusURI: uri, Now: now,
 		}, is.Signers)
 		if err != nil {
