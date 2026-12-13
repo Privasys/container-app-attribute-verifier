@@ -114,10 +114,27 @@ func main() {
 		log.Printf("attribute-verifier: signing key attested; version record written")
 	})
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// After the cut-off, issuance starts once the attested configuration
+	// names the issuer (at start-up from the persisted configuration, or at
+	// the configure call that sets it), never from the environment.
+	var wire func(*server.Server, string) (*server.Issuance, error)
+	if pair != nil {
+		alert := func(e error) { log.Printf("attribute-verifier: ALERT: %v", e) }
+		google := &keyattest.GoogleStatus{Client: client}
+		go google.Run(ctx, time.Hour, alert)
+		wire = func(s *server.Server, issuer string) (*server.Issuance, error) {
+			return wireIssuance(s, dataDir, issuer, pair, mac, google, alert)
+		}
+	}
+
 	manifest, _ := os.ReadFile(env("ATTRIBUTE_VERIFIER_MANIFEST", "/privasys.json"))
 	server.Version = version
 	srv, err := server.New(server.Options{
-		DataDir: dataDir, Measurement: measurement, Issuer: os.Getenv("ATTRIBUTE_VERIFIER_ISSUER"),
+		WireIssuance: wire,
+		DataDir:      dataDir, Measurement: measurement, Issuer: os.Getenv("ATTRIBUTE_VERIFIER_ISSUER"),
 		Signer: signer, Pair: pair, Archive: arch, Manager: mgr, KeyAttestation: keyAtt, MailKey: mailKey, Client: client,
 		Manifest: manifest, Now: time.Now,
 		// Enforced in the measured image. There is deliberately no owner
@@ -129,11 +146,6 @@ func main() {
 		log.Fatalf("server: %v", err)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	if pair != nil {
-		wireIssuance(ctx, srv, dataDir, os.Getenv("ATTRIBUTE_VERIFIER_ISSUER"), pair, mac, client)
-	}
 	srv.Resume(ctx)
 	go arch.Run(ctx, time.Hour)
 
@@ -201,33 +213,18 @@ func env(k, def string) string {
 // Until the vault anchor exists only a dev build has an anchor
 // (anchor.Local); without one, or without a configured issuer origin, the
 // routes stay 503.
-func wireIssuance(ctx context.Context, srv *server.Server, dataDir, issuer string, pair *keys.Pair, mac keys.Mac, client *http.Client) {
-	if issuer == "" {
-		log.Printf("attribute-verifier: ATTRIBUTE_VERIFIER_ISSUER is not set; issuance stays off")
-		return
-	}
+func wireIssuance(srv *server.Server, dataDir, issuer string, pair *keys.Pair, mac keys.Mac, google *keyattest.GoogleStatus, alert func(error)) (*server.Issuance, error) {
 	anch, blobs, err := anchor.Local(filepath.Join(dataDir, "f5"))
 	if err != nil {
-		log.Printf("attribute-verifier: no anchor, issuance stays off: %v", err)
-		return
+		return nil, fmt.Errorf("no anchor: %w", err)
 	}
 	id, err := keys.Secret32(dataDir, "f5_instance_id")
 	if err != nil {
-		log.Printf("attribute-verifier: instance id: %v; issuance stays off", err)
-		return
+		return nil, fmt.Errorf("instance id: %w", err)
 	}
-	alert := func(e error) { log.Printf("attribute-verifier: ALERT: %v", e) }
-	google := &keyattest.GoogleStatus{Client: client}
-	go google.Run(ctx, time.Hour, alert)
-	is, err := f5.Build(f5.Deps{
+	return f5.Build(f5.Deps{
 		Issuer: issuer, Instance: hex.EncodeToString(id[:8]), Dev: keys.DevKeys, DataDir: dataDir,
 		Mac: mac, Pair: pair, Anchor: anch, Blobs: blobs,
 		WalletKeys: srv.WalletProviderKeys, Revoked: google, Alert: alert,
 	})
-	if err != nil {
-		alert(fmt.Errorf("issuance did not start: %w", err))
-		return
-	}
-	srv.SetIssuance(is)
-	log.Printf("attribute-verifier: issuance on (dev=%v)", keys.DevKeys)
 }

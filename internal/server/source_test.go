@@ -37,6 +37,9 @@ func TestAttestAfterCutOffIssuesOneSourceProof(t *testing.T) {
 
 	p := testPair(t)
 	h.srv.o.Pair = p
+	// After the cut-off the issuer comes only from the attested configuration.
+	h.attest(w, "oidc_id_token", map[string]any{"provider": "google", "id_token": h.googleToken(w, nil)}, 503)
+	h.post("/configure", map[string]any{"issuer": "https://av.test"}, 200)
 	out := h.attest(w, "oidc_id_token", map[string]any{"provider": "google", "id_token": h.googleToken(w, nil)}, 200)
 	if ps := proofsOf(t, out); ps["email"]["value"] != "alice@example.com" || ps["name"] == nil {
 		t.Fatalf("entries: %v", ps)
@@ -117,4 +120,29 @@ func httpPost(url string, body any) (int, error) {
 	}
 	resp.Body.Close()
 	return resp.StatusCode, nil
+}
+
+// The issuer is part of the attested configuration, set once, and its first
+// setting turns issuance on through WireIssuance.
+func TestIssuerSetOnceAndWiresIssuance(t *testing.T) {
+	h := newHarness(t)
+	calls := 0
+	h.srv.o.WireIssuance = func(s *Server, issuer string) (*Issuance, error) {
+		calls++
+		if issuer != "https://verifier.test" {
+			t.Fatalf("wired for %q", issuer)
+		}
+		return &Issuance{}, nil
+	}
+	h.post("/configure", map[string]any{"issuer": "http://verifier.test"}, 400)
+	h.post("/configure", map[string]any{"issuer": "https://verifier.test/path"}, 400)
+	h.post("/configure", map[string]any{"issuer": "https://verifier.test"}, 200)
+	if calls != 1 {
+		t.Fatalf("WireIssuance called %d times", calls)
+	}
+	h.post("/configure", map[string]any{"issuer": "https://verifier.test"}, 200)
+	h.post("/configure", map[string]any{"issuer": "https://other.test"}, 400)
+	if calls != 1 {
+		t.Fatalf("wired again: %d", calls)
+	}
 }

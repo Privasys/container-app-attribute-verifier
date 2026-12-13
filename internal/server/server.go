@@ -69,6 +69,10 @@ type Options struct {
 	NoBackgroundRefresh bool
 	// Issuance, once set, enables the OpenID4VCI endpoints.
 	Issuance *Issuance
+	// WireIssuance builds issuance once the attested configuration names the
+	// issuer (after the cut-off): at start-up from the persisted
+	// configuration, or at the configure call that sets it.
+	WireIssuance func(s *Server, issuer string) (*Issuance, error)
 }
 
 // Server is the verifier.
@@ -156,6 +160,7 @@ func (s *Server) apply(cfg *Config) error {
 	s.mailCodes.Sender = sender
 	s.configured = cfg.WalletProviderJWKS != nil
 	s.mu.Unlock()
+	s.maybeWire(cfg.Issuer)
 	return nil
 }
 
@@ -289,6 +294,20 @@ func (s *Server) signingKeyStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) issuer(r *http.Request) string {
+	s.mu.RLock()
+	configured := ""
+	if s.cfg != nil {
+		configured = s.cfg.Issuer
+	}
+	s.mu.RUnlock()
+	if configured != "" {
+		return configured
+	}
+	// After the cut-off the issuer comes only from the attested
+	// configuration, never from the request or the environment.
+	if s.o.Pair != nil {
+		return ""
+	}
 	if s.o.Issuer != "" {
 		return s.o.Issuer
 	}

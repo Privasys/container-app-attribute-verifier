@@ -33,6 +33,15 @@
         "github": {
           "type": "object",
           "description": "privasys.id's GitHub app: {client_id, client_secret}. A GitHub primary verified email is signed proven only when GitHub confirms the access token was issued to this app; without it, or for any other app's token, the email stays observed. The secret stays on the sealed volume and is excluded from the attested digest; it is kept when a later call gives the same client_id without it."
+        },
+        "issuer": {
+          "type": "string",
+          "description": "The verifier's public https origin (no path), the iss of every source proof and credential after the F5 release. Part of the attested configuration digest, and set once: a later call with a different value is refused, because changing it would orphan everything already issued."
+        },
+        "wia_strict_platforms": {
+          "type": "array",
+          "items": {"type": "string", "enum": ["android", "ios"]},
+          "description": "The platforms on which privasys.id issues only verified Wallet Instance Attestations (set from the same value as its IDP_WIA_STRICT_PLATFORMS). On these an unverified WIA, or one with no level, is refused; elsewhere it is only counted."
         }
       }
     }

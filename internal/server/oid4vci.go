@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -45,7 +46,9 @@ const credentialBodyMax = 256 << 10
 
 func (s *Server) issuance(h func(http.ResponseWriter, *http.Request, *Issuance)) http.HandlerFunc {
 	return s.configuredOnly(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.RLock()
 		is := s.o.Issuance
+		s.mu.RUnlock()
 		if is == nil || is.Issuer == nil || len(is.Pair) == 0 {
 			oidError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "credential issuance is not ready")
 			return
@@ -185,4 +188,28 @@ func (s *Server) WalletProviderKeys() []jose.JWK {
 
 // SetIssuance turns the OpenID4VCI and public F5 routes on. It is called
 // once at start-up, before the server listens.
-func (s *Server) SetIssuance(is *Issuance) { s.o.Issuance = is }
+func (s *Server) SetIssuance(is *Issuance) {
+	s.mu.Lock()
+	s.o.Issuance = is
+	s.mu.Unlock()
+}
+
+// maybeWire builds issuance the first time the issuer is known.
+func (s *Server) maybeWire(issuer string) {
+	if s.o.WireIssuance == nil || issuer == "" {
+		return
+	}
+	s.mu.RLock()
+	wired := s.o.Issuance != nil
+	s.mu.RUnlock()
+	if wired {
+		return
+	}
+	is, err := s.o.WireIssuance(s, issuer)
+	if err != nil {
+		log.Printf("attribute-verifier: ALERT: issuance did not start: %v", err)
+		return
+	}
+	s.SetIssuance(is)
+	log.Printf("attribute-verifier: issuance on for %s", issuer)
+}

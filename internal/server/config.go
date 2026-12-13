@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,11 @@ type Config struct {
 	// WIAStrictPlatforms mirrors privasys.id's IDP_WIA_STRICT_PLATFORMS, set
 	// from the same value: on these platforms an unverified WIA is refused.
 	WIAStrictPlatforms []string `json:"wia_strict_platforms,omitempty"`
+	// Issuer is the verifier's public https origin, the iss of every source
+	// proof and credential after the cut-off. It is part of the attested
+	// configuration (5.4.1), so never the host's choice, and it is set once:
+	// changing it would orphan everything already issued.
+	Issuer string `json:"issuer,omitempty"`
 }
 
 // CardCheckConfig names the back office.
@@ -105,6 +111,15 @@ func (c *Config) merge(in *Config) (*Config, error) {
 			return nil, err
 		}
 		out.Mail = &m
+	}
+	if in.Issuer != "" {
+		if err := validOrigin(in.Issuer); err != nil {
+			return nil, err
+		}
+		if c.Issuer != "" && c.Issuer != in.Issuer {
+			return nil, errors.New("issuer is set once and cannot change")
+		}
+		out.Issuer = in.Issuer
 	}
 	if in.WIAStrictPlatforms != nil {
 		if err := wia.ValidatePlatforms(in.WIAStrictPlatforms); err != nil {
@@ -189,4 +204,14 @@ func (c *Config) digest() ([]byte, error) {
 	}
 	h := sha256.Sum256(b)
 	return h[:], nil
+}
+
+// validOrigin accepts a bare https origin: no path, query, fragment or
+// user information.
+func validOrigin(s string) error {
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return errors.New("issuer must be a bare https origin, such as https://verifier.example")
+	}
+	return nil
 }

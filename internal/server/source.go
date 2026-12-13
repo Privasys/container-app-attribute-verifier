@@ -22,6 +22,10 @@ import (
 // returned once per attribute as before, with proof now the JSON object.
 func (s *Server) issueSource(w http.ResponseWriter, r *http.Request, res *sources.Result, rebound *proof.VerifiedSource,
 	bind proof.Binding, cardID string, now time.Time) {
+	if s.issuer(r) == "" {
+		writeError(w, http.StatusServiceUnavailable, "the verifier's issuer is not configured yet")
+		return
+	}
 	sp := proof.SourceProof{JTI: proof.NewJTI(), Iss: s.issuer(r), Holder: bind, Now: now,
 		Attributes: map[string]proof.SourceAttribute{}}
 	if rebound != nil {
