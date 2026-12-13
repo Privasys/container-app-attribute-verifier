@@ -2,7 +2,10 @@ module github.com/Privasys/container-app-attribute-verifier
 
 go 1.27.4
 
-require github.com/Privasys/immutable-ledger v1.0.0
+require (
+	github.com/Privasys/immutable-ledger v1.0.0
+	golang.org/x/mod v0.44.0
+)
 
 require (
 	github.com/DataDog/zstd v1.5.7 // indirect

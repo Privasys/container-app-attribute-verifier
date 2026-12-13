@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/Privasys/container-app-attribute-verifier/internal/envelope"
 	"github.com/Privasys/container-app-attribute-verifier/internal/jose"
 )
 
@@ -174,5 +175,36 @@ func (p *Pair) Pinned() []jose.PinnedKey {
 	return []jose.PinnedKey{
 		{Kid: p.ES256.Kid, Alg: jose.AlgES256, Key: &p.ES256.Key.PublicKey},
 		{Kid: p.MLDSA.Kid, Alg: jose.AlgMLDSA65, Key: p.MLDSA.Key.PublicKey()},
+	}
+}
+
+// envSigner adapts a verifier key to envelope.Signer (checkpoints and
+// counter-signatures). Its gate must be set, as for rawSigner.
+type envSigner struct{ r rawSigner }
+
+func (e envSigner) Alg() string {
+	if e.r.alg == jose.AlgES256 {
+		return envelope.AlgES256
+	}
+	return envelope.AlgMLDSA65
+}
+func (e envSigner) Kid() string                     { return e.r.kid }
+func (e envSigner) Sign(msg []byte) ([]byte, error) { return e.r.SignRaw(msg) }
+
+// EnvelopeSigners is the pair as envelope signers, with the envelope's hex
+// kids (SPKI hash for ES256, raw-key hash for ML-DSA-65).
+func (p *Pair) EnvelopeSigners() []envelope.Signer {
+	es := p.ES256.Raw().(rawSigner)
+	es.kid = envelope.KidES256(&p.ES256.Key.PublicKey)
+	ml := p.MLDSA.Raw().(rawSigner)
+	ml.kid = envelope.KidMLDSA65(p.MLDSA.Key.PublicKey())
+	return []envelope.Signer{envSigner{es}, envSigner{ml}}
+}
+
+// EnvelopeKeys is the pair as envelope pin keys.
+func (p *Pair) EnvelopeKeys() []envelope.Key {
+	return []envelope.Key{
+		{Alg: envelope.AlgES256, ES256: &p.ES256.Key.PublicKey},
+		{Alg: envelope.AlgMLDSA65, MLDSA: p.MLDSA.Key.PublicKey()},
 	}
 }
