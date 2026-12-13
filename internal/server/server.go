@@ -210,7 +210,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /.well-known/jwks.json", s.jwks)
 	mux.HandleFunc("GET /jwks", s.jwks)
 	mux.HandleFunc("GET /.well-known/jwt-vc-issuer", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]any{"issuer": s.issuer(r), "jwks": map[string]any{"keys": []jose.JWK{s.o.Signer.Public()}}})
+		writeJSON(w, 200, map[string]any{"issuer": s.issuer(r), "jwks": map[string]any{"keys": s.publicKeys()}})
 	})
 	mux.HandleFunc("GET /.well-known/privasys-manifest", func(w http.ResponseWriter, r *http.Request) {
 		if s.o.Manifest == nil {
@@ -317,14 +317,20 @@ func (s *Server) issuer(r *http.Request) string {
 	return "urn:privasys:attribute-verifier"
 }
 
-func (s *Server) jwks(w http.ResponseWriter, r *http.Request) {
+// publicKeys is the verifier's key set, served both as its JWKS and in its
+// SD-JWT VC issuer metadata: after the cut-off the pair, then the old key
+// marked retired (it still verifies proofs issued before the cut-off).
+func (s *Server) publicKeys() []jose.JWK {
 	if p := s.o.Pair; p != nil {
 		old := s.o.Signer.Public()
 		old.Status = "retired"
-		writeJSON(w, 200, map[string]any{"keys": []jose.JWK{p.ES256.Public(), p.MLDSA.Public(), old}})
-		return
+		return []jose.JWK{p.ES256.Public(), p.MLDSA.Public(), old}
 	}
-	writeJSON(w, 200, map[string]any{"keys": []jose.JWK{s.o.Signer.Public()}})
+	return []jose.JWK{s.o.Signer.Public()}
+}
+
+func (s *Server) jwks(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"keys": s.publicKeys()})
 }
 
 // ── configure ────────────────────────────────────────────────────────

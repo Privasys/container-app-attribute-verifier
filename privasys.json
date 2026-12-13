@@ -221,5 +221,14 @@
         "properties": {}
       }
     }
-  ]
+  ],
+  "surfaces": {
+    "public": [
+      {"method": "GET", "path": "/status/"},
+      {"method": "POST", "path": "/status/revoke"},
+      {"method": "GET", "path": "/receipts/checkpoint"},
+      {"method": "GET", "path": "/receipts/inclusion"},
+      {"method": "GET", "path": "/receipts/consistency"}
+    ]
+  }
 }

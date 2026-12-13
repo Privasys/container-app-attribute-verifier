@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -172,5 +173,53 @@ func TestF5PublicRoutes(t *testing.T) {
 	}
 	if set.Keys[0].Kid != p.ES256.Kid || set.Keys[1].Kid != p.MLDSA.Kid || set.Keys[2].Status != "retired" || set.Keys[2].Kid != h.srv.o.Signer.Kid {
 		t.Fatalf("jwks keys: %+v", set.Keys)
+	}
+
+	// The SD-JWT VC issuer metadata carries the same key set, so a third
+	// party resolving the issuer finds both halves of the pair.
+	code, body = get(t, h.http.URL+"/.well-known/jwt-vc-issuer")
+	var meta struct {
+		JWKS struct {
+			Keys []jose.JWK `json:"keys"`
+		} `json:"jwks"`
+	}
+	if code != 200 || json.Unmarshal(body, &meta) != nil || len(meta.JWKS.Keys) != 3 ||
+		meta.JWKS.Keys[0].Kid != p.ES256.Kid || meta.JWKS.Keys[1].Kid != p.MLDSA.Kid || meta.JWKS.Keys[2].Status != "retired" {
+		t.Fatalf("jwt-vc-issuer: %d %s", code, body)
+	}
+}
+
+// TestPublicSurfaces pins the routes the manifest declares public (served
+// in the clear on the gateway leg) to exactly the anonymous, personal-data
+// free F5 routes: status lists, the revoke call from privasys.id and the
+// receipt-log proofs. Everything else, issuance included, stays sealed.
+func TestPublicSurfaces(t *testing.T) {
+	raw, err := os.ReadFile("../../privasys.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Surfaces struct {
+			Static []string `json:"static"`
+			Public []struct {
+				Method  string   `json:"method"`
+				Path    string   `json:"path"`
+				Headers []string `json:"headers"`
+			} `json:"public"`
+		} `json:"surfaces"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range m.Surfaces.Public {
+		if len(r.Headers) != 0 {
+			t.Fatalf("%s %s asks for extra headers", r.Method, r.Path)
+		}
+		got = append(got, r.Method+" "+r.Path)
+	}
+	want := []string{"GET /status/", "POST /status/revoke", "GET /receipts/checkpoint", "GET /receipts/inclusion", "GET /receipts/consistency"}
+	if len(m.Surfaces.Static) != 0 || strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("public surfaces %v, static %v", got, m.Surfaces.Static)
 	}
 }
