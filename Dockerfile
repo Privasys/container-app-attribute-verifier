@@ -11,7 +11,11 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 ARG VERSION=dev
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
+# BUILD_TAGS is "devkeys" only for releases tagged -dev: their binary may
+# derive keys from a local secret until the vault key exists. Production
+# tags build without it, so their binary has no such code path.
+ARG BUILD_TAGS=
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -tags "${BUILD_TAGS}" \
         -ldflags="-s -w -X main.version=${VERSION}" \
         -o /out/attribute-verifier ./cmd/attribute-verifier
 
