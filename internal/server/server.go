@@ -294,19 +294,17 @@ func (s *Server) signingKeyStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) issuer(r *http.Request) string {
-	s.mu.RLock()
-	configured := ""
-	if s.cfg != nil {
-		configured = s.cfg.Issuer
-	}
-	s.mu.RUnlock()
-	if configured != "" {
-		return configured
-	}
 	// After the cut-off the issuer comes only from the attested
-	// configuration, never from the request or the environment.
+	// configuration, never from the request or the environment. Before it,
+	// legacy proofs keep their environment/Host issuer and ignore any
+	// configured value.
 	if s.o.Pair != nil {
-		return ""
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		if s.cfg == nil {
+			return ""
+		}
+		return s.cfg.Issuer
 	}
 	if s.o.Issuer != "" {
 		return s.o.Issuer
@@ -333,6 +331,13 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 	var in Config
 	if err := decode(w, r, 1<<20, &in); err != nil {
 		writeError(w, 400, err.Error())
+		return
+	}
+	// Before the cut-off the issuer is not configurable: it is set once, so a
+	// value stored now would bind the cut-off build, and legacy proofs must
+	// never change iss on a configure call (Security, 2026-12-13).
+	if in.Issuer != "" && s.o.Pair == nil {
+		writeError(w, 400, "issuer is set at the cut-off release")
 		return
 	}
 	s.mu.RLock()

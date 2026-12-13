@@ -126,6 +126,11 @@ func httpPost(url string, body any) (int, error) {
 // setting turns issuance on through WireIssuance.
 func TestIssuerSetOnceAndWiresIssuance(t *testing.T) {
 	h := newHarness(t)
+	// Before the cut-off (no pair) the issuer cannot be configured at all.
+	if out := h.post("/configure", map[string]any{"issuer": "https://verifier.test"}, 400); out["error"] != "issuer is set at the cut-off release" {
+		t.Fatalf("pre-cut-off issuer: %v", out)
+	}
+	h.srv.o.Pair = testPair(t)
 	calls := 0
 	h.srv.o.WireIssuance = func(s *Server, issuer string) (*Issuance, error) {
 		calls++
@@ -144,5 +149,23 @@ func TestIssuerSetOnceAndWiresIssuance(t *testing.T) {
 	h.post("/configure", map[string]any{"issuer": "https://other.test"}, 400)
 	if calls != 1 {
 		t.Fatalf("wired again: %d", calls)
+	}
+}
+
+// Before the cut-off, legacy proofs keep their environment issuer whatever
+// the stored configuration holds.
+func TestLegacyProofsIgnoreConfiguredIssuer(t *testing.T) {
+	h := newHarness(t)
+	h.srv.mu.Lock()
+	h.srv.cfg.Issuer = "https://configured.test" // as if stored by an older build
+	h.srv.mu.Unlock()
+	w := newWallet(t, h.wp)
+	tok := proofsOf(t, h.attest(w, "oidc_id_token", map[string]any{"provider": "google", "id_token": h.googleToken(w, nil)}, 200))["email"]["proof"].(string)
+	p, err := proof.Verify(h.srv.o.Signer, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Iss != "https://av.test" {
+		t.Fatalf("legacy proof iss %q, want the environment's", p.Iss)
 	}
 }
