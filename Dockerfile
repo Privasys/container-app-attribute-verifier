@@ -9,10 +9,28 @@
 # same Go patch (this digest is golang:1.27-alpine at Go 1.27.5). Keep the
 # patch here equal to the go line in go.mod, so CI tests what ships.
 FROM golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
+# The vault client and RA-TLS modules sit behind go.mod replace directives;
+# they are cloned at pinned commits so the image (and its attested digest)
+# builds from known sources. Keep these equal to build.yml's.
+ARG RA_TLS_CLIENTS_REF=42ecd8bce3b3c50ac1ba18170b58284bc36765ad
+ARG ENCLAVE_VAULTS_CLIENT_REF=596792919d9bd53b3549ed689145c1e73dfdeb58
+RUN apk add --no-cache git && \
+    git clone https://github.com/Privasys/ra-tls-clients /siblings/ra-tls-clients && \
+    git -C /siblings/ra-tls-clients checkout "${RA_TLS_CLIENTS_REF}" && \
+    git clone https://github.com/Privasys/enclave-vaults-client /siblings/enclave-vaults-client && \
+    git -C /siblings/enclave-vaults-client checkout "${ENCLAVE_VAULTS_CLIENT_REF}"
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN sed -i \
+      -e 's|\.\./\.\./platform/ra-tls-clients/go|/siblings/ra-tls-clients/go|' \
+      -e 's|\.\./\.\./platform/enclave-vaults-client/go|/siblings/enclave-vaults-client/go|' \
+      go.mod && \
+    go mod download
 COPY . .
+RUN sed -i \
+      -e 's|\.\./\.\./platform/ra-tls-clients/go|/siblings/ra-tls-clients/go|' \
+      -e 's|\.\./\.\./platform/enclave-vaults-client/go|/siblings/enclave-vaults-client/go|' \
+      go.mod
 ARG VERSION=dev
 # BUILD_TAGS is "devkeys" only for releases tagged -dev: their binary may
 # derive keys from a local secret until the vault key exists. Production

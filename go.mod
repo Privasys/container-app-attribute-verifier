@@ -3,6 +3,8 @@ module github.com/Privasys/container-app-attribute-verifier
 go 1.27.5
 
 require (
+	enclave-os-mini/clients/go v0.0.0
+	github.com/Privasys/enclave-vaults-client/go v0.0.0
 	github.com/Privasys/immutable-ledger v1.0.0
 	golang.org/x/mod v0.44.0
 )
@@ -35,8 +37,13 @@ require (
 	github.com/prometheus/common v0.42.0 // indirect
 	github.com/prometheus/procfs v0.10.1 // indirect
 	github.com/rogpeppe/go-internal v1.14.1 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/exp v0.0.0-20230626212559-97b1e661b5df // indirect
-	golang.org/x/sys v0.49.0 // indirect
-	golang.org/x/text v0.43.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	google.golang.org/protobuf v1.36.10 // indirect
 )
+
+replace github.com/Privasys/enclave-vaults-client/go => ../../platform/enclave-vaults-client/go
+
+replace enclave-os-mini/clients/go => ../../platform/ra-tls-clients/go

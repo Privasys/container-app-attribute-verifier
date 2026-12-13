@@ -24,12 +24,28 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE: ghcr.io/privasys/container-app-attribute-verifier
+  # The go.mod replace targets, at the same commits as the Dockerfile's.
+  RA_TLS_CLIENTS_REF: 42ecd8bce3b3c50ac1ba18170b58284bc36765ad
+  ENCLAVE_VAULTS_CLIENT_REF: 596792919d9bd53b3549ed689145c1e73dfdeb58
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - name: Check out the replace targets
+        run: |
+          set -euo pipefail
+          git clone https://github.com/Privasys/ra-tls-clients ../../platform/ra-tls-clients
+          git -C ../../platform/ra-tls-clients checkout "$RA_TLS_CLIENTS_REF"
+          git clone https://github.com/Privasys/enclave-vaults-client ../../platform/enclave-vaults-client
+          git -C ../../platform/enclave-vaults-client checkout "$ENCLAVE_VAULTS_CLIENT_REF"
+      # The Dockerfile pins the same commits: a drift would build the image
+      # from other sources than the ones tested here.
+      - name: Check the Dockerfile pins the same commits
+        run: |
+          grep -qx "ARG RA_TLS_CLIENTS_REF=$RA_TLS_CLIENTS_REF" Dockerfile
+          grep -qx "ARG ENCLAVE_VAULTS_CLIENT_REF=$ENCLAVE_VAULTS_CLIENT_REF" Dockerfile
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
