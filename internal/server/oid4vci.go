@@ -63,8 +63,18 @@ func (s *Server) oidCredential(w http.ResponseWriter, r *http.Request, is *Issua
 		return
 	}
 	// A pre-release source proof (a compact JWS string) is the one case
-	// for 409: the holder checks the source again (F5 section 8).
+	// for 409 (F5 section 8), and only when its single ES256 signature
+	// verifies under the retired key: anything else is an ordinary refusal.
 	if t := bytes.TrimSpace(req.SourceProof); len(t) > 0 && t[0] == '"' {
+		var tok string
+		if err := json.Unmarshal(t, &tok); err != nil || s.o.Signer == nil {
+			oidError(w, 400, "invalid_request", "source_proof must be the general-serialization object")
+			return
+		}
+		if _, err := proof.Verify(s.o.Signer, tok); err != nil {
+			oidError(w, 401, "invalid_request", "source proof: "+err.Error())
+			return
+		}
 		oidError(w, http.StatusConflict, "reverify", "this source proof predates credentials; check the source again")
 		return
 	}

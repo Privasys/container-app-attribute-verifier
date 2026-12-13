@@ -242,12 +242,23 @@ func TestCredentialRefusals(t *testing.T) {
 		t.Fatalf("other device: %v", out)
 	}
 
-	// A pre-release source proof (compact string) asks for a fresh check.
+	// A pre-release source proof signed by the retired key asks for a fresh
+	// check; any other string, or any other shape, is an ordinary refusal.
+	legacy := proofsOf(t, h.attest(w, "oidc_id_token", map[string]any{"provider": "google", "id_token": h.googleToken(w, nil)}, 200))["email"]["proof"].(string)
 	r = newCredReq(t, h, w, src, 1)
-	r.body["source_proof"] = "a.b.c"
+	r.body["source_proof"] = legacy
 	if out := h.post("/oid4vci/credential", r.body, 409); out["error"] != "reverify" {
 		t.Fatalf("old proof: %v", out)
 	}
+	r.body["source_proof"] = "a.b.c"
+	if out := h.post("/oid4vci/credential", r.body, 401); out["error"] == "reverify" {
+		t.Fatalf("garbage string: %v", out)
+	}
+	forged, _ := jose.Sign(stranger.device, h.srv.o.Signer.Kid, proof.Typ, map[string]any{"attr": "email"})
+	r.body["source_proof"] = forged
+	h.post("/oid4vci/credential", r.body, 401)
+	r.body["source_proof"] = 42
+	h.post("/oid4vci/credential", r.body, 400)
 
 	// A refused key attestation.
 	r = newCredReq(t, h, w, src, 1)
