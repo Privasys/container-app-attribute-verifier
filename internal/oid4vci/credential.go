@@ -38,6 +38,15 @@ type Spec struct {
 	Now       time.Time
 }
 
+// MinLifetime is the shortest attribute lifetime month rounding allows: any
+// shorter one could round into the past (use week rounding for it instead).
+const MinLifetime = 62 * 24 * time.Hour
+
+// ErrDocExpiresThisMonth refuses a credential whose document expires within
+// the current month: exp, rounded to the month start, would already be past.
+// The holder renews the document.
+var ErrDocExpiresThisMonth = errors.New("oid4vci: the document expires this month; renew it to get a credential")
+
 // month floors t to the first day of its month, UTC: a document's expiry
 // is close to unique, so exp reveals only its month.
 func month(t time.Time) int64 {
@@ -63,14 +72,18 @@ func Build(s Spec, signers []jose.RawSigner) (*jose.General, error) {
 		return nil, errors.New("oid4vci: incomplete credential")
 	}
 	iat := day(s.Now)
-	if s.Lifetime <= 0 {
-		return nil, errors.New("oid4vci: no lifetime")
+	if s.Lifetime < MinLifetime {
+		return nil, errors.New("oid4vci: an attribute lifetime under two months would round into the past")
 	}
 	end := time.Unix(iat, 0).Add(s.Lifetime)
+	byDoc := false
 	if !s.DocExpiry.IsZero() && s.DocExpiry.Before(end) {
-		end = s.DocExpiry
+		end, byDoc = s.DocExpiry, true
 	}
 	exp := month(end)
+	if byDoc && exp <= s.Now.Unix() {
+		return nil, ErrDocExpiresThisMonth
+	}
 	if exp <= s.Now.Unix() {
 		return nil, errors.New("oid4vci: the credential would already be expired")
 	}

@@ -8,6 +8,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -141,7 +142,9 @@ func TestBuildRefusals(t *testing.T) {
 	noStatus.StatusURI = ""
 	noLife := spec(h, 1)
 	noLife.Lifetime = 0
-	for name, s := range map[string]Spec{"already expired": expired, "no method": noMethod, "no status": noStatus, "no lifetime": noLife} {
+	shortLife := spec(h, 1)
+	shortLife.Lifetime = 30 * 24 * time.Hour
+	for name, s := range map[string]Spec{"already expired": expired, "no method": noMethod, "no status": noStatus, "no lifetime": noLife, "lifetime under two months": shortLife} {
 		if _, err := Build(s, p.Signers()); err == nil {
 			t.Errorf("%s: built", name)
 		}
@@ -179,5 +182,19 @@ func TestDocumentExpiryRevealsOnlyItsMonth(t *testing.T) {
 	want := month(time.Unix(day(s.Now), 0).Add(s.Lifetime))
 	if int64(payloadOf(t, g)["exp"].(float64)) != want {
 		t.Fatal("exp is not min(iat + lifetime) floored to the month")
+	}
+}
+
+func TestDocumentExpiringThisMonthIsRefusedClearly(t *testing.T) {
+	p := testPair(t)
+	ph := ecPhone()
+	s := spec(HolderKey{JWK: ph.jwk, Alg: ph.alg}, 1)
+	u := s.Now.UTC()
+	s.DocExpiry = time.Date(u.Year(), u.Month(), 28, 0, 0, 0, 0, time.UTC)
+	if s.DocExpiry.Before(s.Now) {
+		s.DocExpiry = s.Now.Add(time.Hour)
+	}
+	if _, err := Build(s, p.Signers()); !errors.Is(err, ErrDocExpiresThisMonth) {
+		t.Fatalf("want ErrDocExpiresThisMonth, got %v", err)
 	}
 }
