@@ -91,7 +91,11 @@ func main() {
 	// starts (signing routes answer 503), and it is written on the first
 	// successful publish. The runtime does not restart a dead process, so
 	// stopping here would leave the verifier down until a redeploy.
-	arch, err := archive.Open(backend, ck, signer, measurement, client, pub, time.Now)
+	var archOpts []archive.Option
+	if pair != nil {
+		archOpts = append(archOpts, archive.WithPair(pair.EnvelopeSigners(), pair.ES256.Kid))
+	}
+	arch, err := archive.Open(backend, ck, signer, measurement, client, pub, time.Now, archOpts...)
 	if err != nil {
 		log.Fatalf("key ledger: %v", err)
 	}

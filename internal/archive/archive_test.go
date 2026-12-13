@@ -1,0 +1,87 @@
+// Copyright (c) Privasys. All rights reserved.
+// Licensed under the GNU Affero General Public License v3.0. See LICENSE.
+
+package archive
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	ledger "github.com/Privasys/immutable-ledger/ledger"
+
+	"github.com/Privasys/container-app-attribute-verifier/internal/envelope"
+	"github.com/Privasys/container-app-attribute-verifier/internal/keys"
+)
+
+func pair(t *testing.T) *keys.Pair {
+	p, err := keys.DerivePair(func(m []byte) ([]byte, error) {
+		h := hmac.New(sha256.New, bytes.Repeat([]byte{0x0b}, 32))
+		h.Write(m)
+		return h.Sum(nil), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func() error { return nil }
+	p.ES256.Gate, p.MLDSA.Gate = open, open
+	return p
+}
+
+// After the cut-off the archive seals records and its version entry with
+// the pair, under its own label and tree types: a record cannot be opened
+// as a version entry, and neither as anything else.
+func TestArchiveSealsWithThePair(t *testing.T) {
+	old, err := keys.LoadSigner(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Gate = func() error { return http.ErrNotSupported } // retired: must not be used
+	p := pair(t)
+	a, err := Open(ledger.NewMemBackend(), [32]byte{}, old, "sha256:test", http.DefaultClient, nil, time.Now,
+		WithPair(p.EnvelopeSigners(), p.ES256.Kid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := a.Sign(&Record{Source: "google", Kid: "g1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, ok := signed.(*envelope.Envelope)
+	if !ok {
+		t.Fatalf("a record signed after the cut-off is %T, not an envelope", signed)
+	}
+	recPin, _ := envelope.NewPin(ArchiveLabel, TreeRecord, p.EnvelopeKeys()...)
+	body, err := envelope.Open(recPin, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sr signedRecord
+	if err := json.Unmarshal(body, &sr); err != nil || sr.Kid != "g1" || sr.Measurement != "sha256:test" {
+		t.Fatalf("record body: %s", body)
+	}
+	verPin, _ := envelope.NewPin(ArchiveLabel, TreeVersion, p.EnvelopeKeys()...)
+	if _, err := envelope.Open(verPin, env); err == nil {
+		t.Fatal("a record opened as a version entry")
+	}
+	otherPin, _ := envelope.NewPin("privasys-verifier-ledger-root-sig-v1", TreeRecord, p.EnvelopeKeys()...)
+	if _, err := envelope.Open(otherPin, env); err == nil {
+		t.Fatal("a record opened under another label")
+	}
+
+	vs, err := a.Versions()
+	if err != nil || len(vs) != 1 || vs[0].Kid != p.ES256.Kid {
+		t.Fatalf("versions: %+v %v", vs, err)
+	}
+	var venv envelope.Envelope
+	if err := json.Unmarshal([]byte(vs[0].Sig), &venv); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := envelope.Open(verPin, &venv); err != nil {
+		t.Fatalf("version entry: %v", err)
+	}
+}

@@ -32,6 +32,7 @@ import (
 
 	ledger "github.com/Privasys/immutable-ledger/ledger"
 
+	"github.com/Privasys/container-app-attribute-verifier/internal/envelope"
 	"github.com/Privasys/container-app-attribute-verifier/internal/jose"
 	"github.com/Privasys/container-app-attribute-verifier/internal/keys"
 	"github.com/Privasys/container-app-attribute-verifier/internal/platform"
@@ -82,6 +83,8 @@ type Publisher interface {
 // Archive is the key ledger plus its fetcher.
 type Archive struct {
 	signer      *keys.Signer
+	pair        []envelope.Signer
+	pairKid     string
 	measurement string
 	client      *http.Client
 	now         func() time.Time
@@ -94,14 +97,35 @@ type Archive struct {
 }
 
 // Open opens the ledger on backend under commitment key ck.
+// Option configures Open.
+type Option func(*Archive)
+
+// WithPair makes the archive seal new records and its version entry with the
+// derived pair after the cut-off, under ArchiveLabel and its own tree types,
+// so an archive record can never read as a checkpoint or a credential. Past
+// records keep their old-key signatures (the old key is published retired).
+func WithPair(signers []envelope.Signer, kid string) Option {
+	return func(a *Archive) { a.pair, a.pairKid = signers, kid }
+}
+
+// Archive signature label and tree types (PQC's signature-label register).
+const (
+	ArchiveLabel = "privasys-verifier-archive-sig-v1"
+	TreeRecord   = "privasys-verifier-archive-record"
+	TreeVersion  = "privasys-verifier-archive-version"
+)
+
 func Open(backend ledger.Backend, ck [32]byte, signer *keys.Signer, measurement string,
-	client *http.Client, pub Publisher, now func() time.Time) (*Archive, error) {
+	client *http.Client, pub Publisher, now func() time.Time, opts ...Option) (*Archive, error) {
 	store, err := ledger.OpenOrCreate(backend, ck, ledger.WithHistoryChain())
 	if err != nil {
 		return nil, fmt.Errorf("archive: %w", err)
 	}
 	a := &Archive{signer: signer, measurement: measurement, client: client, now: now, pub: pub,
 		store: store, sources: map[string]Source{}, fetched: map[string]time.Time{}}
+	for _, o := range opts {
+		o(a)
+	}
 	if err := a.recordVersion(); err != nil {
 		// The signing key is not attested yet (platform.KeyAttestation
 		// refused the signature). The verifier still starts and answers 503
@@ -343,13 +367,28 @@ type signedRecord struct {
 
 // Sign returns the record signed by the verifier, with the ledger state
 // it was read at.
-func (a *Archive) Sign(r *Record) (string, error) {
+func (a *Archive) Sign(r *Record) (any, error) {
 	root, err := a.CurrentRoot()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return a.signer.Sign(RecordTyp, signedRecord{Record: *r, Ledger: root,
-		Measurement: a.measurement, SignedAt: a.now().Unix()})
+	sr := signedRecord{Record: *r, Ledger: root, Measurement: a.measurement, SignedAt: a.now().Unix()}
+	if a.pair != nil {
+		body, err := json.Marshal(sr)
+		if err != nil {
+			return nil, err
+		}
+		return envelope.Seal(ArchiveLabel, TreeRecord, body, a.pair...)
+	}
+	return a.signer.Sign(RecordTyp, sr)
+}
+
+// kid is the key the version entry is filed under.
+func (a *Archive) kid() string {
+	if a.pair != nil {
+		return a.pairKid
+	}
+	return a.signer.Kid
 }
 
 // ── continuity across versions ───────────────────────────────────────
@@ -376,7 +415,7 @@ func (a *Archive) recordVersion() error {
 		return err
 	}
 	for _, m := range idx {
-		if m == a.measurement+"|"+a.signer.Kid {
+		if m == a.measurement+"|"+a.kid() {
 			return nil
 		}
 	}
@@ -384,13 +423,26 @@ func (a *Archive) recordVersion() error {
 	if err != nil {
 		return err
 	}
-	v := Version{Measurement: a.measurement, Kid: a.signer.Kid, Found: found, At: a.now().Unix()}
-	sig, err := a.signer.Sign("application/privasys-av-version+jws", v)
-	if err != nil {
-		return err
+	v := Version{Measurement: a.measurement, Kid: a.kid(), Found: found, At: a.now().Unix()}
+	if a.pair != nil {
+		body, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		env, err := envelope.Seal(ArchiveLabel, TreeVersion, body, a.pair...)
+		if err != nil {
+			return err
+		}
+		raw, _ := json.Marshal(env)
+		v.Sig = string(raw)
+	} else {
+		sig, err := a.signer.Sign("application/privasys-av-version+jws", v)
+		if err != nil {
+			return err
+		}
+		v.Sig = sig
 	}
-	v.Sig = sig
-	name := a.measurement + "|" + a.signer.Kid
+	name := a.measurement + "|" + a.kid()
 	val, _ := json.Marshal(v)
 	idx = append(idx, name)
 	ib, _ := json.Marshal(idx)

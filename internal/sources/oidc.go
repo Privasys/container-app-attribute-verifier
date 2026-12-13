@@ -114,7 +114,7 @@ type Result struct {
 // Keys is the part of the archive OIDC needs.
 type Keys interface {
 	Lookup(ctx context.Context, source, kid string) (*archive.Record, error)
-	Sign(r *archive.Record) (string, error)
+	Sign(r *archive.Record) (any, error)
 }
 
 // CheckIDToken applies the provider's rules to an ID token. commitment is
