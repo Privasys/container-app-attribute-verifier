@@ -34,11 +34,14 @@ func Local(dir string) (Anchor, Blobs, error) {
 	return &fileAnchor{dir: filepath.Join(dir, "anchors")}, &dirBlobs{dir: filepath.Join(dir, "blobs")}, nil
 }
 
-func safeName(name string) (string, error) {
-	if name == "" || strings.ContainsAny(name, "\x00\\") || strings.Contains(name, "..") || strings.HasPrefix(name, "/") {
+// fileName maps any name to one flat file name (hex of its bytes), so no
+// name can reach a subdirectory or another file, whatever separators or
+// dots it holds.
+func fileName(name string) (string, error) {
+	if name == "" || strings.ContainsRune(name, 0) || len(name) > 100 {
 		return "", fmt.Errorf("anchor: bad name %q", name)
 	}
-	return name, nil
+	return hex.EncodeToString([]byte(name)), nil
 }
 
 func writeAtomic(path string, data []byte) error {
@@ -75,11 +78,11 @@ type anchorFile struct {
 }
 
 func (a *fileAnchor) path(name string) (string, error) {
-	n, err := safeName(name)
+	n, err := fileName(name)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(a.dir, filepath.FromSlash(n)+".json"), nil
+	return filepath.Join(a.dir, n+".json"), nil
 }
 
 func (a *fileAnchor) read(name string) (uint64, [32]byte, bool, error) {
@@ -140,11 +143,11 @@ func (a *fileAnchor) Advance(name string, from uint64, prev, next [32]byte) erro
 type dirBlobs struct{ dir string }
 
 func (b *dirBlobs) path(name string) (string, error) {
-	n, err := safeName(name)
+	n, err := fileName(name)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(b.dir, filepath.FromSlash(n)), nil
+	return filepath.Join(b.dir, n), nil
 }
 
 func (b *dirBlobs) Get(name string) ([]byte, error) {

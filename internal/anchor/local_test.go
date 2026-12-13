@@ -6,6 +6,7 @@ package anchor
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"golang.org/x/mod/sumdb/tlog"
@@ -52,10 +53,31 @@ func TestLocal(t *testing.T) {
 	if _, err := b.Get("status-x/2"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing blob: %v", err)
 	}
-	for _, bad := range []string{"../x", "/x", "a\x00b", ""} {
+	for _, bad := range []string{"a\x00b", ""} {
 		if err := b.Put(bad, nil); err == nil {
 			t.Errorf("name %q accepted", bad)
 		}
+	}
+	// Separators and dots never reach another directory: every name is one
+	// flat file inside the store.
+	dir := t.TempDir()
+	_, b2, _ := Local(dir)
+	for _, n := range []string{"../../escape", "/abs", "a\\b", "status-x/1"} {
+		if err := b2.Put(n, []byte("x")); err != nil {
+			t.Fatalf("%q: %v", n, err)
+		}
+	}
+	entries, _ := os.ReadDir(filepath.Join(dir, "blobs"))
+	if len(entries) != 4 {
+		t.Fatalf("%d entries in the blob directory, want 4 flat files", len(entries))
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			t.Fatal("a name made a subdirectory")
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "..", "escape")); err == nil {
+		t.Fatal("a name escaped the store")
 	}
 
 	r := ReceiptsAnchor{A: a, Name: "receipts-x"}
