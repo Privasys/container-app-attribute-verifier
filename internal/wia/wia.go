@@ -54,7 +54,7 @@ type claims struct {
 	Level         string      `json:"level"`
 	Platform      string      `json:"platform"`
 	WalletVersion string      `json:"wallet_version"`
-	Cnf struct {
+	Cnf           struct {
 		JWK jose.JWK `json:"jwk"`
 	} `json:"cnf"`
 }
