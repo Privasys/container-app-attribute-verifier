@@ -15,6 +15,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
@@ -82,6 +83,8 @@ type JWK struct {
 	// RSA
 	N string `json:"n,omitempty"`
 	E string `json:"e,omitempty"`
+	// AKP (RFC 9964): the raw ML-DSA public key.
+	Pub string `json:"pub,omitempty"`
 }
 
 // Public returns the key the JWK describes.
@@ -108,6 +111,15 @@ func (k JWK) Public() (crypto.PublicKey, error) {
 			return nil, errors.New("jose: malformed or short RSA key")
 		}
 		return &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(new(big.Int).SetBytes(e).Int64())}, nil
+	case "AKP":
+		if k.Alg != "ML-DSA-65" {
+			return nil, fmt.Errorf("jose: AKP alg %q is not supported", k.Alg)
+		}
+		raw, err := UnB64(k.Pub)
+		if err != nil || len(raw) != mldsa.MLDSA65().PublicKeySize() {
+			return nil, errors.New("jose: malformed ML-DSA-65 key")
+		}
+		return mldsa.NewPublicKey(mldsa.MLDSA65(), raw)
 	}
 	return nil, fmt.Errorf("jose: key type %q is not supported", k.Kty)
 }
@@ -177,6 +189,12 @@ func SignES256Raw(key *ecdsa.PrivateKey, msg []byte) ([]byte, error) {
 	r, s, err := ecdsa.Sign(cryptoRand, key, h[:])
 	if err != nil {
 		return nil, err
+	}
+	// Low-s only: (r, n-s) verifies as well, so a receipt could be altered
+	// after issue and hash to another log leaf. Emit the low form always.
+	n := key.Curve.Params().N
+	if s.Cmp(new(big.Int).Rsh(n, 1)) > 0 {
+		s = new(big.Int).Sub(n, s)
 	}
 	out := make([]byte, 64)
 	r.FillBytes(out[:32])
@@ -251,6 +269,15 @@ func (p *Parsed) Verify(pub crypto.PublicKey) error {
 			return fmt.Errorf("jose: alg %q with an EC key", p.Header.Alg)
 		}
 		if !VerifyES256Raw(k, p.input, p.sig) {
+			return errors.New("jose: bad signature")
+		}
+		return nil
+	case *mldsa.PublicKey:
+		// RFC 9964: pure ML-DSA, empty context.
+		if p.Header.Alg != "ML-DSA-65" || k.Parameters() != mldsa.MLDSA65() {
+			return fmt.Errorf("jose: alg %q with an ML-DSA key", p.Header.Alg)
+		}
+		if mldsa.Verify(k, p.input, p.sig, nil) != nil {
 			return errors.New("jose: bad signature")
 		}
 		return nil
