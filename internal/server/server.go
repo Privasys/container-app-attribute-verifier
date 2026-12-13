@@ -48,8 +48,10 @@ type Options struct {
 	Measurement string
 	// Issuer, when set, is the verifier's public origin; otherwise it is
 	// taken from the request's Host.
-	Issuer  string
-	Signer  *keys.Signer
+	Issuer string
+	Signer *keys.Signer
+	// Pair is the derived key pair after the cut-off (nil before it).
+	Pair    *keys.Pair
 	Archive *archive.Archive
 	Manager *platform.Manager
 	// KeyAttestation publishes the signing key's digest at
@@ -256,6 +258,18 @@ func (s *Server) configuredOnly(h http.HandlerFunc) http.HandlerFunc {
 // signingKeyStatus says what the certificate should attest at
 // platform.OIDSigningKey, for an auditor to compare against the leaf.
 func (s *Server) signingKeyStatus(w http.ResponseWriter, r *http.Request) {
+	if p := s.o.Pair; p != nil {
+		spki, err := p.ES256.SPKISHA256()
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"keys": []map[string]any{
+			{"alg": "ES256", "kid": p.ES256.Kid, "oid": platform.OIDSigningKey, "digest": fmt.Sprintf("%x", spki)},
+			{"alg": "ML-DSA-65", "kid": p.MLDSA.Kid, "oid": platform.OIDMLDSAKey, "digest": fmt.Sprintf("%x", p.MLDSA.RawSHA256())},
+		}})
+		return
+	}
 	d, err := s.o.Signer.SPKISHA256()
 	if err != nil {
 		writeError(w, 500, err.Error())
