@@ -55,7 +55,7 @@ func TestArchiveSealsWithThePair(t *testing.T) {
 	if !ok {
 		t.Fatalf("a record signed after the cut-off is %T, not an envelope", signed)
 	}
-	recPin, _ := envelope.NewPin(ArchiveLabel, TreeRecord, p.EnvelopeKeys()...)
+	recPin, _ := envelope.NewPin(RecordLabel, TreeRecord, p.EnvelopeKeys()...)
 	body, err := envelope.Open(recPin, env)
 	if err != nil {
 		t.Fatal(err)
@@ -64,9 +64,16 @@ func TestArchiveSealsWithThePair(t *testing.T) {
 	if err := json.Unmarshal(body, &sr); err != nil || sr.Kid != "g1" || sr.Measurement != "sha256:test" {
 		t.Fatalf("record body: %s", body)
 	}
-	verPin, _ := envelope.NewPin(ArchiveLabel, TreeVersion, p.EnvelopeKeys()...)
+	verPin, _ := envelope.NewPin(VersionLabel, TreeVersion, p.EnvelopeKeys()...)
 	if _, err := envelope.Open(verPin, env); err == nil {
 		t.Fatal("a record opened as a version entry")
+	}
+	// The tree field is not signed: rewriting it must still not make a record
+	// open as a version entry, because the kinds have different labels.
+	forged := *env
+	forged.Tree = TreeVersion
+	if _, err := envelope.Open(verPin, &forged); err == nil {
+		t.Fatal("a record with its tree rewritten opened as a version entry")
 	}
 	otherPin, _ := envelope.NewPin("privasys-verifier-ledger-root-sig-v1", TreeRecord, p.EnvelopeKeys()...)
 	if _, err := envelope.Open(otherPin, env); err == nil {
@@ -83,5 +90,10 @@ func TestArchiveSealsWithThePair(t *testing.T) {
 	}
 	if _, err := envelope.Open(verPin, &venv); err != nil {
 		t.Fatalf("version entry: %v", err)
+	}
+	vforged := venv
+	vforged.Tree = TreeRecord
+	if _, err := envelope.Open(recPin, &vforged); err == nil {
+		t.Fatal("a version entry with its tree rewritten opened as a record")
 	}
 }

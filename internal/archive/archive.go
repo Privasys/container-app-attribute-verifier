@@ -101,16 +101,20 @@ type Archive struct {
 type Option func(*Archive)
 
 // WithPair makes the archive seal new records and its version entry with the
-// derived pair after the cut-off, under ArchiveLabel and its own tree types,
+// derived pair after the cut-off, under one label per kind,
 // so an archive record can never read as a checkpoint or a credential. Past
 // records keep their old-key signatures (the old key is published retired).
 func WithPair(signers []envelope.Signer, kid string) Option {
 	return func(a *Archive) { a.pair, a.pairKid = signers, kid }
 }
 
-// Archive signature label and tree types (PQC's signature-label register).
+// Archive signature labels and tree types (PQC's signature-label register).
+// The envelope signs label || 0x00 || body, not the tree field, so each
+// kind has its own label: a record can never be relabelled as a version
+// entry (PQC, 2026-12-13). The tree strings stay for readers.
 const (
-	ArchiveLabel = "privasys-verifier-archive-sig-v1"
+	RecordLabel  = "privasys-verifier-archive-record-sig-v1"
+	VersionLabel = "privasys-verifier-archive-version-sig-v1"
 	TreeRecord   = "privasys-verifier-archive-record"
 	TreeVersion  = "privasys-verifier-archive-version"
 )
@@ -378,7 +382,7 @@ func (a *Archive) Sign(r *Record) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return envelope.Seal(ArchiveLabel, TreeRecord, body, a.pair...)
+		return envelope.Seal(RecordLabel, TreeRecord, body, a.pair...)
 	}
 	return a.signer.Sign(RecordTyp, sr)
 }
@@ -429,7 +433,7 @@ func (a *Archive) recordVersion() error {
 		if err != nil {
 			return err
 		}
-		env, err := envelope.Seal(ArchiveLabel, TreeVersion, body, a.pair...)
+		env, err := envelope.Seal(VersionLabel, TreeVersion, body, a.pair...)
 		if err != nil {
 			return err
 		}
