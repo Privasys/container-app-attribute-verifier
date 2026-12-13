@@ -133,7 +133,8 @@ func DerivePair(mac Mac) (*Pair, error) {
 	}, nil
 }
 
-// rawSigner adapts a verifier key to jose.RawSigner, running its gate first.
+// rawSigner adapts a verifier key to jose.RawSigner. Its gate runs before
+// every signature and must be set.
 type rawSigner struct {
 	kid, alg string
 	gate     func() error
@@ -143,10 +144,13 @@ type rawSigner struct {
 func (r rawSigner) Kid() string { return r.kid }
 func (r rawSigner) Alg() string { return r.alg }
 func (r rawSigner) SignRaw(input []byte) ([]byte, error) {
-	if r.gate != nil {
-		if err := r.gate(); err != nil {
-			return nil, err
-		}
+	// Fail closed: a key with no gate never signs, so a forgotten wiring
+	// cannot sign without the attested-key check.
+	if r.gate == nil {
+		return nil, errors.New("keys: no gate")
+	}
+	if err := r.gate(); err != nil {
+		return nil, err
 	}
 	return r.sign(input)
 }

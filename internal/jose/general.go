@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 )
 
 // The JWS general JSON serialization (RFC 7515 section 7.2.1) as RFC 9901
@@ -247,7 +248,10 @@ func VerifyGeneral(raw []byte, pol GeneralPolicy) (*VerifiedGeneral, error) {
 func verifyRaw(k PinnedKey, input, sig []byte) error {
 	switch pub := k.Key.(type) {
 	case *ecdsa.PublicKey:
-		if k.Alg != AlgES256 || !VerifyES256Raw(pub, input, sig) {
+		// The issuer emits low-s only, so a high-s signature is a malleated
+		// copy (it would hash to another log leaf): refuse it. Phone
+		// signatures (KB-JWTs) do not come through here.
+		if k.Alg != AlgES256 || len(sig) != 64 || new(big.Int).SetBytes(sig[32:]).Cmp(new(big.Int).Rsh(pub.Curve.Params().N, 1)) > 0 || !VerifyES256Raw(pub, input, sig) {
 			return fmt.Errorf("jose: bad signature by %s", k.Kid)
 		}
 		return nil

@@ -159,3 +159,21 @@ func TestKids(t *testing.T) {
 		t.Errorf("the ML-DSA JWK does not parse: %v", err)
 	}
 }
+
+func TestPairWithoutGateCannotSign(t *testing.T) {
+	p, _ := DerivePair(testMac(vectorKey))
+	for _, s := range p.Signers() {
+		if _, err := s.SignRaw([]byte("x")); err == nil {
+			t.Fatalf("%s signed with no gate", s.Alg())
+		}
+	}
+	refuse := errors.New("not attested")
+	p.ES256.Gate = func() error { return refuse }
+	p.MLDSA.Gate = func() error { return nil }
+	if _, err := p.ES256.Raw().SignRaw([]byte("x")); !errors.Is(err, refuse) {
+		t.Fatal("a refusing gate did not stop the ES256 signature")
+	}
+	if _, err := p.MLDSA.Raw().SignRaw([]byte("x")); err != nil {
+		t.Fatalf("an open gate refused: %v", err)
+	}
+}

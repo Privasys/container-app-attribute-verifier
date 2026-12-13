@@ -212,3 +212,20 @@ func TestCompactMLDSA(t *testing.T) {
 		t.Fatal("ES256 alg accepted with an ML-DSA key")
 	}
 }
+
+func TestGeneralRefusesHighS(t *testing.T) {
+	f := newFixture(t)
+	raw := mutate(t, f.token(t), func(m map[string]any) {
+		s, _ := UnB64(sig(m, 0)["signature"].(string))
+		n := elliptic.P256().Params().N
+		hi := new(big.Int).Sub(n, new(big.Int).SetBytes(s[32:]))
+		out := append(append([]byte{}, s[:32]...), hi.FillBytes(make([]byte, 32))...)
+		if !VerifyES256Raw(&f.ec.PublicKey, []byte(sig(m, 0)["protected"].(string)+"."+m["payload"].(string)), out) {
+			t.Fatal("the malleated signature should still verify mathematically")
+		}
+		sig(m, 0)["signature"] = B64(out)
+	})
+	if _, err := VerifyGeneral(raw, f.dual()); err == nil {
+		t.Fatal("a high-s issuer signature was accepted")
+	}
+}
