@@ -132,6 +132,11 @@ type Start struct {
 	Connect  Connect
 	Leaf     []byte   // this verifier's identity leaf (DER)
 	Anchors  []string // anchor names: status-, receipts-, issuance-<instance>
+	// Genesis approves creating keys no member holds. It must return nil
+	// only after the compiled owner has approved exactly this statement
+	// (the owner's wallet card). Nil: every create is refused, and missing
+	// keys stop issuance with ErrKeysMissing.
+	Genesis func(ctx context.Context, st GenesisStatement) error
 }
 
 // Ready is the verifier's vault side, checked and ready for issuance.
@@ -144,11 +149,30 @@ type Ready struct {
 // R is the quorum size for a group of n.
 func R(n int) int { return n/2 + 1 }
 
-// Run brings the keys up: it dials the group a grant names (members count
-// only once verified), creates a key no member holds, refuses a key some
-// members hold and others do not, and requires every key's stored policy to
-// be exactly the expected one on at least R members. Only then does it
-// return the agreeing Mac and the anchor.
+// ErrKeysMissing means no member of the named group holds the verifier's
+// vault keys and no owner approval for creating them was given. Issuance
+// stays off and the verifier pages: a group that lost them, or a group the
+// control plane named in place of the real one, would otherwise silently
+// restart every anchor from genesis and replace the F5 key. A move to a new
+// group is a carry (AnchorMigrate), never a genesis.
+var ErrKeysMissing = errors.New("vaultbind: vault keys missing")
+
+// GenesisStatement is what the owner approves before any key is created.
+type GenesisStatement struct {
+	Handles         []string `json:"handles"`
+	ConstellationID string   `json:"constellation_id"`
+	MRENCLAVE       string   `json:"mrenclave"`
+	AppIDHex        string   `json:"app_id"`
+	ImageDigestHex  string   `json:"image_digest"`
+}
+
+// Run brings the keys up. It dials the group a grant names (members count
+// only once verified) and asks every member about every key. A key some
+// members hold and others do not is refused. Keys no member holds are
+// created only after Genesis approves a statement naming all of them, the
+// group and this release. Every key's stored policy must then be exactly the
+// expected one on at least R members. Only then does it return the agreeing
+// Mac and the anchor.
 func (s Start) Run(ctx context.Context) (*Ready, error) {
 	self, err := SelfFromLeaf(s.Leaf)
 	if err != nil {
@@ -175,34 +199,39 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 	if len(m.Clients) < need {
 		return nil, fmt.Errorf("vaultbind: %d of %d vault members verified, %d needed: %s", len(m.Clients), m.Size, need, strings.Join(m.Refused, "; "))
 	}
+	handles := []string{f5g.Handle}
+	for _, name := range s.Anchors {
+		handles = append(handles, expectedHandle(self.AppIDHex, KindAnchor, name))
+	}
+	missing, err := plan(ctx, m.keyMembers(), m.Size, handles)
+	if err != nil {
+		return nil, err
+	}
+	if len(missing) > 0 {
+		st := GenesisStatement{Handles: missing, ConstellationID: f5g.Constellation.ID,
+			MRENCLAVE: strings.ToLower(f5g.Constellation.MRENCLAVE), AppIDHex: self.AppIDHex, ImageDigestHex: self.ImageDigestHex}
+		if err := requireGenesis(ctx, s.Genesis, st); err != nil {
+			return nil, err
+		}
+		for _, h := range missing {
+			g, mat, err := s.creation(ctx, self, f5g, h)
+			if err != nil {
+				return nil, err
+			}
+			if err := create(ctx, m.keyMembers(), h, g.Grant, mat); err != nil {
+				return nil, err
+			}
+		}
+	}
 	f5Expect := Expect{Owner: owner.Principal(), AppIDHex: self.AppIDHex, ImageDigestHex: self.ImageDigestHex, Build: newF5Policy}
 	anchorExpect := f5Expect
 	anchorExpect.Build = newAnchorPolicy
-
-	// The F5 key's material is made here and given to every member at once:
-	// it never exists outside this enclave and the vaults.
-	if err := m.ensure(ctx, f5g, func() ([]byte, error) {
-		k := make([]byte, 32)
-		_, err := rand.Read(k)
-		return k, err
-	}); err != nil {
-		return nil, err
-	}
-	if err := CheckPolicy(ctx, m.PolicyMembers(), f5g.Handle, f5Expect, need); err != nil {
-		return nil, err
-	}
-	for _, name := range s.Anchors {
-		h := expectedHandle(self.AppIDHex, KindAnchor, name)
-		if err := m.ensureByHandle(ctx, h, func() (Grant, error) {
-			g, err := FetchGrant(ctx, s.Client, s.BaseURL, s.AppID, s.Identity, KindAnchor, name)
-			if err == nil && (g.AppIDHex != self.AppIDHex || g.Handle != h || !sameGroup(g, f5g)) {
-				err = errors.New("vaultbind: the anchor grant is for another app, handle or group")
-			}
-			return g, err
-		}, func() ([]byte, error) { return vault.AnchorGenesisMaterial(), nil }); err != nil {
-			return nil, err
+	for i, h := range handles {
+		e := anchorExpect
+		if i == 0 {
+			e = f5Expect
 		}
-		if err := CheckPolicy(ctx, m.PolicyMembers(), h, anchorExpect, need); err != nil {
+		if err := CheckPolicy(ctx, m.PolicyMembers(), h, e, need); err != nil {
 			return nil, err
 		}
 	}
@@ -220,6 +249,39 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 	}
 	ok = true
 	return &Ready{Mac: mac, Anchor: a, Members: m}, nil
+}
+
+// requireGenesis passes only when the owner approved exactly st.
+func requireGenesis(ctx context.Context, genesis func(context.Context, GenesisStatement) error, st GenesisStatement) error {
+	if genesis == nil {
+		return fmt.Errorf("%w on group %s (%s): %s; creating them needs the owner's approval", ErrKeysMissing, st.ConstellationID, st.MRENCLAVE, strings.Join(st.Handles, ", "))
+	}
+	if err := genesis(ctx, st); err != nil {
+		return fmt.Errorf("%w on group %s: the owner did not approve: %v", ErrKeysMissing, st.ConstellationID, err)
+	}
+	return nil
+}
+
+// creation returns the grant and material for one approved missing key. The
+// F5 key's material is made here and given to every member at once: it
+// never exists outside this enclave and the vaults.
+func (s Start) creation(ctx context.Context, self Self, f5g Grant, handle string) (Grant, []byte, error) {
+	if handle == f5g.Handle {
+		k := make([]byte, 32)
+		if _, err := rand.Read(k); err != nil {
+			return Grant{}, nil, err
+		}
+		return f5g, k, nil
+	}
+	name := strings.TrimPrefix(handle, "apps.privasys.org/"+self.AppIDHex+"/anchors/")
+	g, err := FetchGrant(ctx, s.Client, s.BaseURL, s.AppID, s.Identity, KindAnchor, name)
+	if err != nil {
+		return Grant{}, nil, err
+	}
+	if g.AppIDHex != self.AppIDHex || g.Handle != handle || !sameGroup(g, f5g) {
+		return Grant{}, nil, errors.New("vaultbind: the anchor grant is for another app, handle or group")
+	}
+	return g, vault.AnchorGenesisMaterial(), nil
 }
 
 func newAnchorPolicy(o vault.Principal, t vault.AttestationProfile) vault.KeyPolicy {
@@ -268,38 +330,33 @@ func holders(ctx context.Context, ms []keyMember, size int, handle string) (held
 	return held, answered, nil
 }
 
-// ensure creates g's key when no member holds it, with the same material on
-// every member, and refuses a partial key: some members holding it and others
-// not is an incomplete create or a move, never something to paper over.
-func (m *Members) ensure(ctx context.Context, g Grant, material func() ([]byte, error)) error {
-	return ensureByHandle(ctx, m.keyMembers(), m.Size, g.Handle, func() (Grant, error) { return g, nil }, material)
+// plan asks every member about every handle and returns the handles no
+// member holds. A handle some members hold and others do not is refused: an
+// incomplete create or move, never something to paper over. Every member of
+// the group must answer, so a create never happens beside an unreachable
+// member that might hold the key.
+func plan(ctx context.Context, ms []keyMember, size int, handles []string) ([]string, error) {
+	var missing []string
+	for _, h := range handles {
+		held, _, err := holders(ctx, ms, size, h)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case held == size:
+		case held > 0:
+			return nil, fmt.Errorf("vaultbind: %s is on %d of %d members: a partial create or move, refusing to continue", h, held, size)
+		default:
+			missing = append(missing, h)
+		}
+	}
+	return missing, nil
 }
 
-func (m *Members) ensureByHandle(ctx context.Context, handle string, grant func() (Grant, error), material func() ([]byte, error)) error {
-	return ensureByHandle(ctx, m.keyMembers(), m.Size, handle, grant, material)
-}
-
-func ensureByHandle(ctx context.Context, ms []keyMember, size int, handle string, grant func() (Grant, error), material func() ([]byte, error)) error {
-	held, _, err := holders(ctx, ms, size, handle)
-	if err != nil {
-		return err
-	}
-	switch {
-	case held == size:
-		return nil
-	case held > 0:
-		return fmt.Errorf("vaultbind: %s is on %d of %d members: a partial create or move, refusing to continue", handle, held, size)
-	}
-	g, err := grant()
-	if err != nil {
-		return err
-	}
-	k, err := material()
-	if err != nil {
-		return err
-	}
+// create puts the same material on every member under one grant.
+func create(ctx context.Context, ms []keyMember, handle, grant string, material []byte) error {
 	for i, c := range ms {
-		if _, err := c.CreateKey(ctx, handle, k, g.Grant); err != nil {
+		if _, err := c.CreateKey(ctx, handle, material, grant); err != nil {
 			return fmt.Errorf("vaultbind: creating %s on member %d: %w (the key is now partial; the owner must clear it)", handle, i, err)
 		}
 	}

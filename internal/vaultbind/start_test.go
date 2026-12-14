@@ -126,40 +126,61 @@ func (k *km) CreateKey(_ context.Context, _ string, m []byte, _ string) (uint64,
 	return 0, nil
 }
 
-func TestEnsure(t *testing.T) {
+func TestPlanAndCreate(t *testing.T) {
 	ctx := context.Background()
-	grant := func() (Grant, error) { return Grant{Grant: "g"}, nil }
-	n := 0
-	mat := func() ([]byte, error) { n++; return []byte{byte(n), 2, 3}, nil }
-
-	// Nobody holds it: created on every member with the same material.
+	// Nobody holds either key: both are missing, nothing is created yet.
 	a, b, c := &km{}, &km{}, &km{}
-	if err := ensureByHandle(ctx, []keyMember{a, b, c}, 3, "h", grant, mat); err != nil {
+	ms := []keyMember{a, b, c}
+	missing, err := plan(ctx, ms, 3, []string{"f5", "anchor"})
+	if err != nil || len(missing) != 2 || len(a.created) != 0 {
+		t.Fatalf("%v %v", missing, err)
+	}
+	// create puts the same material on every member.
+	if err := create(ctx, ms, "f5", "g", []byte{1, 2, 3}); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.created) != 1 || !bytes.Equal(a.created[0], b.created[0]) || !bytes.Equal(b.created[0], c.created[0]) {
+	if !bytes.Equal(a.created[0], b.created[0]) || !bytes.Equal(b.created[0], c.created[0]) {
 		t.Fatal("not the same material on every member")
 	}
-	// Everyone holds it: nothing to do.
-	if err := ensureByHandle(ctx, []keyMember{a, b, c}, 3, "h", grant, mat); err != nil || len(a.created) != 1 {
-		t.Fatalf("existing key: %v", err)
+	// Everyone holds it: nothing missing.
+	if missing, err := plan(ctx, ms, 3, []string{"f5"}); err != nil || len(missing) != 0 {
+		t.Fatalf("existing key: %v %v", missing, err)
 	}
-	// Partial: refused, nothing created.
-	p := &km{}
-	if err := ensureByHandle(ctx, []keyMember{&km{held: true}, p, &km{}}, 3, "h", grant, mat); err == nil || len(p.created) != 0 {
-		t.Fatalf("partial key: %v", err)
+	// Partial: refused.
+	if _, err := plan(ctx, []keyMember{&km{held: true}, &km{}, &km{}}, 3, []string{"f5"}); err == nil {
+		t.Fatal("partial key accepted")
 	}
-	// A member down, or missing from the verified set: never create.
-	q := &km{}
-	if err := ensureByHandle(ctx, []keyMember{q, &km{down: true}, &km{}}, 3, "h", grant, mat); err == nil || len(q.created) != 0 {
-		t.Fatalf("member down: %v", err)
+	// A member down, or missing from the verified set: no plan at all.
+	if _, err := plan(ctx, []keyMember{&km{}, &km{down: true}, &km{}}, 3, []string{"f5"}); err == nil {
+		t.Fatal("planned with a member down")
 	}
-	if err := ensureByHandle(ctx, []keyMember{q, &km{}}, 3, "h", grant, mat); err == nil || len(q.created) != 0 {
-		t.Fatalf("unverified member: %v", err)
+	if _, err := plan(ctx, []keyMember{&km{}, &km{}}, 3, []string{"f5"}); err == nil {
+		t.Fatal("planned with an unverified member")
 	}
 	// A failed create is reported as partial.
-	if err := ensureByHandle(ctx, []keyMember{&km{}, &km{fail: true}, &km{}}, 3, "h", grant, mat); err == nil || !strings.Contains(err.Error(), "partial") {
+	if err := create(ctx, []keyMember{&km{}, &km{fail: true}, &km{}}, "f5", "g", []byte{1}); err == nil || !strings.Contains(err.Error(), "partial") {
 		t.Fatalf("failed create: %v", err)
+	}
+}
+
+// Missing keys are created only with the owner's approval of exactly the
+// statement; without an approver, they stop issuance and name the group.
+func TestGenesisNeedsTheOwner(t *testing.T) {
+	ctx := context.Background()
+	st := GenesisStatement{Handles: []string{"h1", "h2"}, ConstellationID: "grp", MRENCLAVE: "ab", AppIDHex: appID, ImageDigestHex: img}
+	err := requireGenesis(ctx, nil, st)
+	if !errors.Is(err, ErrKeysMissing) || !strings.Contains(err.Error(), "grp") || !strings.Contains(err.Error(), "h1, h2") {
+		t.Fatalf("no approver: %v", err)
+	}
+	if err := requireGenesis(ctx, func(context.Context, GenesisStatement) error { return errors.New("declined") }, st); !errors.Is(err, ErrKeysMissing) {
+		t.Fatalf("declined: %v", err)
+	}
+	var seen GenesisStatement
+	if err := requireGenesis(ctx, func(_ context.Context, s GenesisStatement) error { seen = s; return nil }, st); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(seen.Handles, ",") != "h1,h2" || seen.ConstellationID != "grp" || seen.ImageDigestHex != img {
+		t.Fatalf("approver saw %+v", seen)
 	}
 }
 
