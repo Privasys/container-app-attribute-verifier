@@ -16,7 +16,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
+	"time"
 
 	vault "github.com/Privasys/enclave-vaults-client/go/vault"
 
@@ -157,15 +159,6 @@ func R(n int) int { return n/2 + 1 }
 // group is a carry (AnchorMigrate), never a genesis.
 var ErrKeysMissing = errors.New("vaultbind: vault keys missing")
 
-// GenesisStatement is what the owner approves before any key is created.
-type GenesisStatement struct {
-	Handles         []string `json:"handles"`
-	ConstellationID string   `json:"constellation_id"`
-	MRENCLAVE       string   `json:"mrenclave"`
-	AppIDHex        string   `json:"app_id"`
-	ImageDigestHex  string   `json:"image_digest"`
-}
-
 // Run brings the keys up. It dials the group a grant names (members count
 // only once verified) and asks every member about every key. A key some
 // members hold and others do not is refused. Keys no member holds are
@@ -208,8 +201,10 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 		return nil, err
 	}
 	if len(missing) > 0 {
-		st := GenesisStatement{Handles: missing, ConstellationID: f5g.Constellation.ID,
-			MRENCLAVE: strings.ToLower(f5g.Constellation.MRENCLAVE), AppIDHex: self.AppIDHex, ImageDigestHex: self.ImageDigestHex}
+		st, err := m.statement(ctx, s.AppID, self, f5g, missing, time.Now())
+		if err != nil {
+			return nil, err
+		}
 		if err := requireGenesis(ctx, s.Genesis, st); err != nil {
 			return nil, err
 		}
@@ -249,6 +244,41 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 	}
 	ok = true
 	return &Ready{Mac: mac, Anchor: a, Members: m}, nil
+}
+
+// GenesisLife bounds how long a genesis statement may wait for approval.
+const GenesisLife = 10 * time.Minute
+
+// statement builds the genesis statement for the missing handles over the
+// group exactly as dialled: every verified member's binding-v2 id, read from
+// the member itself over its pinned connection.
+func (m *Members) statement(ctx context.Context, appID string, self Self, g Grant, missing []string, now time.Time) (GenesisStatement, error) {
+	if strings.ReplaceAll(appID, "-", "") != self.AppIDHex {
+		return GenesisStatement{}, errors.New("vaultbind: the app id is not this verifier's")
+	}
+	if len(m.Clients) != m.Size {
+		return GenesisStatement{}, fmt.Errorf("vaultbind: only %d of %d members verified; a genesis names the whole group", len(m.Clients), m.Size)
+	}
+	members := make([]GenesisMember, len(m.Clients))
+	for i, c := range m.Clients {
+		id, err := c.GetVaultIdentity(ctx)
+		if err != nil {
+			return GenesisStatement{}, fmt.Errorf("vaultbind: member %d identity: %w", i, err)
+		}
+		members[i] = GenesisMember{MemberID: strings.ToLower(id.MemberID), Endpoint: m.Endpoints[i]}
+	}
+	sort.Slice(members, func(i, j int) bool { return members[i].MemberID < members[j].MemberID })
+	handles := append([]string(nil), missing...)
+	sort.Strings(handles)
+	nonce := make([]byte, 32)
+	if _, err := rand.Read(nonce); err != nil {
+		return GenesisStatement{}, err
+	}
+	st := GenesisStatement{AppID: appID, ConstellationID: g.Constellation.ID, Exp: now.Add(GenesisLife).Unix(),
+		Handles: handles, ImageDigest: self.ImageDigestHex, Members: members,
+		MRENCLAVE: strings.ToLower(g.Constellation.MRENCLAVE), N: len(members),
+		Nonce: base64.RawURLEncoding.EncodeToString(nonce), Created: now.Unix()}
+	return st, st.Check()
 }
 
 // requireGenesis passes only when the owner approved exactly st.

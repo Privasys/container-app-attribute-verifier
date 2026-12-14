@@ -167,7 +167,7 @@ func TestPlanAndCreate(t *testing.T) {
 // statement; without an approver, they stop issuance and name the group.
 func TestGenesisNeedsTheOwner(t *testing.T) {
 	ctx := context.Background()
-	st := GenesisStatement{Handles: []string{"h1", "h2"}, ConstellationID: "grp", MRENCLAVE: "ab", AppIDHex: appID, ImageDigestHex: img}
+	st := GenesisStatement{Handles: []string{"h1", "h2"}, ConstellationID: "grp", MRENCLAVE: "ab", AppID: "304e0fe6-2f80-473a-a8c7-68916de8db65", ImageDigest: img}
 	err := requireGenesis(ctx, nil, st)
 	if !errors.Is(err, ErrKeysMissing) || !strings.Contains(err.Error(), "grp") || !strings.Contains(err.Error(), "h1, h2") {
 		t.Fatalf("no approver: %v", err)
@@ -179,7 +179,7 @@ func TestGenesisNeedsTheOwner(t *testing.T) {
 	if err := requireGenesis(ctx, func(_ context.Context, s GenesisStatement) error { seen = s; return nil }, st); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(seen.Handles, ",") != "h1,h2" || seen.ConstellationID != "grp" || seen.ImageDigestHex != img {
+	if strings.Join(seen.Handles, ",") != "h1,h2" || seen.ConstellationID != "grp" || seen.ImageDigest != img {
 		t.Fatalf("approver saw %+v", seen)
 	}
 }

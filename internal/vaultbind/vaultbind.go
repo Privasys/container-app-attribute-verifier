@@ -56,6 +56,8 @@ type Connect func(host string, port int, opts *ratls.Options) (*ratls.Client, er
 // Members is the verified part of the group.
 type Members struct {
 	Clients []*vault.Client
+	// Endpoints are the verified members' endpoints, in Clients' order.
+	Endpoints []string
 	// Size is the group size, which the anchor quorum's R and W are taken
 	// from: the unreachable or unverified members still count in n.
 	Size int
@@ -115,6 +117,7 @@ func Dial(ctx context.Context, g Grant, connect Connect) (*Members, error) {
 			continue
 		}
 		m.Clients = append(m.Clients, c)
+		m.Endpoints = append(m.Endpoints, ep)
 	}
 	return m, nil
 }

@@ -9,3 +9,6 @@ import _ "embed"
 
 //go:embed prod.json
 var compiled []byte
+
+//go:embed approver_prod.json
+var approverFile []byte

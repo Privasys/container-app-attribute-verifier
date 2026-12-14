@@ -45,3 +45,29 @@ func TestParseRefusals(t *testing.T) {
 		}
 	}
 }
+
+// Both approver files parse, each kid is privasys.id's for its key, and
+// each profile names its own platform audience.
+func TestApproverFiles(t *testing.T) {
+	for f, aud := range map[string]string{"approver_prod.json": "privasys-platform", "approver_dev.json": "privasys-platform-test"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := ParseApprover(b)
+		if err != nil || a.Audience != aud || a.Keys["exk2mVMk7Qo"] == nil {
+			t.Fatalf("%s: %+v %v", f, a, err)
+		}
+	}
+	CompiledApprover()
+	for _, bad := range []string{
+		`{"audience":"app:x","keys":[]}`,
+		`{"audience":"privasys-platform","keys":[]}`,
+		`{"audience":"privasys-platform","keys":[{"alg":"ES256","crv":"P-256","kid":"wrongkid","kty":"EC","x":"uYQyySTR8E2YSXvdmpZNqTI9ZN8s49pXsYJsKAaz-g8","y":"g-n-WB1A9ZJcniv4lRe4xWTfEJ4Ras4mfsf1NXotVhA"}]}`,
+		`{"audience":"privasys-platform","keys":[],"extra":1}`,
+	} {
+		if _, err := ParseApprover([]byte(bad)); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}
