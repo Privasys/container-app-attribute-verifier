@@ -373,6 +373,7 @@ func CheckExportable(ctx context.Context, members []KeyInfoReader, handle string
 			errs = append(errs, fmt.Errorf("member %d: %w", i, err))
 			continue
 		}
+		log.Printf("vaultbind: exportable flag of %s on member %d: %v", handle, i, info.Exportable)
 		if info.Exportable != want {
 			return fmt.Errorf("%w: %s on member %d is exportable=%v, want %v", ErrPolicy, handle, i, info.Exportable, want)
 		}
