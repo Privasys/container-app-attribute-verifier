@@ -55,7 +55,15 @@ var (
 	uuidRE  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	hex64RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	nonceRE = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+	// endpointRE is host:port with a hostname or IPv4 address, the form the
+	// wallet reads.
+	endpointRE = regexp.MustCompile(`^[A-Za-z0-9.-]{1,253}:[0-9]{1,5}$`)
 )
+
+// ApprovalSkew is how far privasys.id's clock may run behind this
+// verifier's: an approval issued up to this long before the statement's
+// creation time still counts.
+const ApprovalSkew = 30 * time.Second
 
 // Check validates the statement's shapes, which the wallet checks too.
 func (s GenesisStatement) Check() error {
@@ -78,6 +86,9 @@ func (s GenesisStatement) Check() error {
 	for i, m := range s.Members {
 		if !hex64RE.MatchString(m.MemberID) {
 			return errors.New("genesis: a member id is not 64 lowercase hex")
+		}
+		if !endpointRE.MatchString(m.Endpoint) {
+			return errors.New("genesis: a member endpoint is not host:port")
 		}
 		if i > 0 && s.Members[i-1].MemberID >= m.MemberID {
 			return errors.New("genesis: members must be sorted by member_id, without repeats")
@@ -205,8 +216,8 @@ func VerifyGenesisApproval(token string, s GenesisStatement, ap owner.Approver, 
 		return errors.New("genesis approval: not approved with a passkey")
 	case c.Sub != ownerSub:
 		return errors.New("genesis approval: not the owner")
-	case c.Iat < s.Created:
-		return errors.New("genesis approval: issued before the statement")
+	case c.Iat < s.Created-int64(ApprovalSkew/time.Second):
+		return errors.New("genesis approval: issued before the statement (more than 30 s of clock difference with privasys.id)")
 	case c.Exp <= now.Unix():
 		return errors.New("genesis approval: expired")
 	case c.Exp > s.Exp:

@@ -143,7 +143,7 @@ func TestVerifyGenesisApproval(t *testing.T) {
 		"typ":             token(key, "k1", func(c map[string]any) { c["typ"] = "JWT" }),
 		"no passkey":      token(key, "k1", func(c map[string]any) { c["amr"] = []string{"pwd"} }),
 		"not the owner":   token(key, "k1", func(c map[string]any) { c["sub"] = "someone-else" }),
-		"before":          token(key, "k1", func(c map[string]any) { c["iat"] = s.Created - 1 }),
+		"before":          token(key, "k1", func(c map[string]any) { c["iat"] = s.Created - 31 }),
 		"outlives":        token(key, "k1", func(c map[string]any) { c["exp"] = s.Exp + 1 }),
 		"expired":         token(key, "k1", func(c map[string]any) { c["exp"] = now.Unix() }),
 		"other statement": token(key, "k1", func(c map[string]any) { c["vault_op"] = "x" }),
@@ -152,6 +152,11 @@ func TestVerifyGenesisApproval(t *testing.T) {
 		if err := VerifyGenesisApproval(tok, s, ap, sub, now, &fresh); err == nil {
 			t.Fatalf("%s accepted", name)
 		}
+	}
+	// Up to 30 s of clock difference is allowed.
+	var skew spentApprovals
+	if err := VerifyGenesisApproval(token(key, "k1", func(c map[string]any) { c["iat"] = s.Created - 30 }), s, ap, sub, now, &skew); err != nil {
+		t.Fatalf("within skew: %v", err)
 	}
 	// A token for one statement never approves another.
 	var fresh spentApprovals

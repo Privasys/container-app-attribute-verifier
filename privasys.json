@@ -220,6 +220,20 @@
         "type": "object",
         "properties": {}
       }
+    },
+    {
+      "name": "vault_genesis",
+      "role": "admin",
+      "title": "Vault genesis approval",
+      "endpoint": "/vault/genesis",
+      "description": "Owner only. GET returns the pending genesis statement when no vault member holds the verifier's keys (the F5 derivation key and its anchors); POST {token} hands over privasys.id's av_genesis approval of exactly that statement. Keys are created only after the approval verifies; otherwise issuance stays off.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "token": {"type": "string", "description": "privasys.id's approval token (POST only)"}
+        }
+      },
+      "x-privasys": {"auth": "owner"}
     }
   ],
   "surfaces": {

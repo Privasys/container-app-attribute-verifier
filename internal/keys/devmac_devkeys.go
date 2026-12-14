@@ -75,3 +75,7 @@ func LocalMac(dir string, leafDER []byte) (Mac, error) {
 		return m.Sum(nil), nil
 	}, nil
 }
+
+// CheckBuildApp refuses a dev-keys binary running as any app other than the
+// dev verifiers, whatever its key source.
+func CheckBuildApp(leafDER []byte) error { return checkDevApp(leafDER) }

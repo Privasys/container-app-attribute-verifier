@@ -9,7 +9,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"log"
@@ -71,15 +70,18 @@ func main() {
 	keyAtt := platform.NewKeyAttestation(mgr, spki, platform.OnPlatform(os.Getenv))
 	signer.Gate = keyAtt.Require
 	var (
-		pair *keys.Pair
-		mac  keys.Mac
+		pair        *keys.Pair
+		mac         keys.Mac
+		vaultAnchor anchor.Anchor
 	)
 	if release.CutOff {
 		// After the cut-off the derived pair owns 5.4.3 and 5.4.4; the old
 		// key only verifies (the 409 check). Derivation needs this
 		// container's own leaf, so it waits for the manager rather than
 		// exiting: the runtime does not restart a dead process.
-		pair, keyAtt, mac = bootPair(dataDir, mgr)
+		vr := bootVault(dataDir, port, mgr)
+		mac, vaultAnchor = vr.Mac, vr.Anchor
+		pair, keyAtt = bootPair(mac, mgr)
 		f5.Retire(signer)
 	}
 
@@ -126,7 +128,7 @@ func main() {
 		google := &keyattest.GoogleStatus{Client: client}
 		go google.Run(ctx, time.Hour, alert)
 		wire = func(s *server.Server, issuer string) (*server.Issuance, error) {
-			return wireIssuance(s, dataDir, issuer, pair, mac, google, alert)
+			return wireIssuance(s, dataDir, issuer, pair, mac, vaultAnchor, google, alert)
 		}
 	}
 
@@ -163,17 +165,15 @@ func main() {
 	}
 }
 
-// bootPair derives the key pair, retrying until this container's leaf is
-// available and the key source answers. Until the vault key exists only a
-// dev build has a key source (keys.LocalMac, which refuses outside the dev
-// app); a production build stays here, unable to sign, which is the point.
-func bootPair(dataDir string, mgr *platform.Manager) (*keys.Pair, *platform.KeyAttestation, keys.Mac) {
+// bootPair derives the key pair from the vault-held derivation key,
+// retrying until this container's leaf is available.
+func bootPair(mac keys.Mac, mgr *platform.Manager) (*keys.Pair, *platform.KeyAttestation) {
 	wait := 5 * time.Second
 	for {
-		p, att, mac, err := derivePair(dataDir, mgr)
+		p, att, err := f5.Pair(mac, mgr, platform.OnPlatform(os.Getenv), keys.DevKeys)
 		if err == nil {
 			log.Printf("attribute-verifier: derived pair es256=%s mldsa=%s", p.ES256.Kid, p.MLDSA.Kid)
-			return p, att, mac
+			return p, att
 		}
 		log.Printf("attribute-verifier: key pair not derived yet, retrying in %s: %v", wait, err)
 		time.Sleep(wait)
@@ -183,25 +183,6 @@ func bootPair(dataDir string, mgr *platform.Manager) (*keys.Pair, *platform.KeyA
 	}
 }
 
-func derivePair(dataDir string, mgr *platform.Manager) (*keys.Pair, *platform.KeyAttestation, keys.Mac, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	leafB64, _, _, err := mgr.AppIdentity(ctx)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	leaf, err := base64.StdEncoding.DecodeString(leafB64)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	mac, err := keys.LocalMac(dataDir, leaf)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	p, att, err := f5.Pair(mac, mgr, platform.OnPlatform(os.Getenv), keys.DevKeys)
-	return p, att, mac, err
-}
-
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" {
 		return v
@@ -209,14 +190,16 @@ func env(k, def string) string {
 	return def
 }
 
-// wireIssuance builds issuance after the cut-off and turns its routes on.
-// Until the vault anchor exists only a dev build has an anchor
-// (anchor.Local); without one, or without a configured issuer origin, the
-// routes stay 503.
-func wireIssuance(srv *server.Server, dataDir, issuer string, pair *keys.Pair, mac keys.Mac, google *keyattest.GoogleStatus, alert func(error)) (*server.Issuance, error) {
-	anch, blobs, err := anchor.Local(filepath.Join(dataDir, "f5"))
+// wireIssuance builds issuance after the cut-off and turns its routes on:
+// state on the volume (f5v/blobs), each piece checked against its vault
+// anchor. Without a configured issuer origin, the routes stay 503.
+func wireIssuance(srv *server.Server, dataDir, issuer string, pair *keys.Pair, mac keys.Mac, anch anchor.Anchor, google *keyattest.GoogleStatus, alert func(error)) (*server.Issuance, error) {
+	if anch == nil {
+		return nil, fmt.Errorf("no vault anchor")
+	}
+	blobs, err := anchor.DirBlobs(filepath.Join(dataDir, "f5v", "blobs"))
 	if err != nil {
-		return nil, fmt.Errorf("no anchor: %w", err)
+		return nil, fmt.Errorf("blobs: %w", err)
 	}
 	id, err := keys.Secret32(dataDir, "f5_instance_id")
 	if err != nil {

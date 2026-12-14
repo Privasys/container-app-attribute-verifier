@@ -15,3 +15,7 @@ const DevKeys = false
 func LocalMac(string, []byte) (Mac, error) {
 	return nil, errors.New("keys: this build derives its keys from the vault only")
 }
+
+// CheckBuildApp has nothing to refuse in a production build: its keys come
+// only from the vault, under the policy the vault holds.
+func CheckBuildApp([]byte) error { return nil }

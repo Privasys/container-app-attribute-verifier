@@ -1,0 +1,114 @@
+// Copyright (c) Privasys. All rights reserved.
+// Licensed under the GNU Affero General Public License v3.0. See LICENSE.
+
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"enclave-os-mini/clients/go/ratls"
+
+	"github.com/Privasys/container-app-attribute-verifier/internal/keys"
+	"github.com/Privasys/container-app-attribute-verifier/internal/platform"
+	"github.com/Privasys/container-app-attribute-verifier/internal/vaultbind"
+)
+
+// vaultRunTimeout bounds one attempt, an owner's genesis approval included.
+const vaultRunTimeout = 15 * time.Minute
+
+// bootVault brings the verifier's vault keys up before it serves: the F5
+// derivation key and the three anchors, created only on the owner's
+// approval of a genesis. Until they are up it serves only /health and the
+// owner's /vault/genesis on port, and answers everything else 503. It
+// retries until it succeeds: the runtime does not restart a dead process.
+func bootVault(dataDir, port string, mgr *platform.Manager) *vaultbind.Ready {
+	id, err := keys.Secret32(dataDir, "f5_instance_id")
+	if err != nil {
+		log.Fatalf("instance id: %v", err)
+	}
+	inst := hex.EncodeToString(id[:8])
+	gate := vaultbind.NewGenesisGate()
+	boot := bootServer(port, gate)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = boot.Shutdown(ctx)
+	}()
+	egress := ratls.NewEgressIdentity(strings.TrimRight(env("PRIVASYS_MANAGER_URL", "http://127.0.0.1:9443"), "/"), os.Getenv("PRIVASYS_CONTAINER_TOKEN"))
+	wait := 5 * time.Second
+	for {
+		ready, err := startVault(mgr, egress, gate, inst)
+		if err == nil {
+			log.Printf("attribute-verifier: vault keys up on %d of %d members", len(ready.Members.Clients), ready.Members.Size)
+			return ready
+		}
+		if errors.Is(err, vaultbind.ErrKeysMissing) || errors.Is(err, vaultbind.ErrPolicy) {
+			log.Printf("attribute-verifier: ALERT: %v", err)
+		} else {
+			log.Printf("attribute-verifier: vault keys not up yet, retrying in %s: %v", wait, err)
+		}
+		time.Sleep(wait)
+		if wait < 5*time.Minute {
+			wait *= 2
+		}
+	}
+}
+
+func startVault(mgr *platform.Manager, egress *ratls.EgressIdentity, gate *vaultbind.GenesisGate, inst string) (*vaultbind.Ready, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), vaultRunTimeout)
+	defer cancel()
+	leafB64, _, _, err := mgr.AppIdentity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	leaf, err := base64.StdEncoding.DecodeString(leafB64)
+	if err != nil {
+		return nil, err
+	}
+	if err := keys.CheckBuildApp(leaf); err != nil {
+		log.Fatalf("attribute-verifier: %v", err)
+	}
+	return vaultbind.Start{
+		Client:   &http.Client{Timeout: 20 * time.Second},
+		BaseURL:  os.Getenv("PRIVASYS_CONTROL_PLANE_URL"),
+		AppID:    strings.ToLower(os.Getenv("PRIVASYS_APP_ID")),
+		Identity: mgr,
+		Connect:  egress.ConnectCompat,
+		Leaf:     leaf,
+		Anchors:  []string{"issuance-" + inst, "receipts-" + inst, "status-" + inst},
+		Genesis:  gate.Await,
+	}.Run(ctx)
+}
+
+// bootServer answers while the vault keys come up: /health, so the runtime
+// keeps the container, and /vault/genesis for the owner's approval (the
+// runtime admits only the owner to it, per the manifest).
+func bootServer(port string, gate *vaultbind.GenesisGate) *http.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"starting","detail":"vault keys not ready"}`))
+	})
+	mux.Handle("/vault/genesis", gate.Handler())
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "30")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"starting: vault keys not ready"}`))
+	})
+	s := &http.Server{Addr: ":" + port, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		if err := s.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Printf("attribute-verifier: boot server: %v", err)
+		}
+	}()
+	return s
+}

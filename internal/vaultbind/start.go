@@ -208,6 +208,19 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 		if err := requireGenesis(ctx, s.Genesis, st); err != nil {
 			return nil, err
 		}
+		// The group must still be the one approved: the same missing keys
+		// on the same members.
+		again, err := plan(ctx, m.keyMembers(), m.Size, handles)
+		if err != nil {
+			return nil, err
+		}
+		now, err := m.statement(ctx, s.AppID, self, f5g, again, time.Unix(st.Created, 0))
+		if err != nil {
+			return nil, err
+		}
+		if !sameGroupAndKeys(st, now) {
+			return nil, fmt.Errorf("%w: the group or the missing keys changed after the owner approved", ErrKeysMissing)
+		}
 		for _, h := range missing {
 			g, mat, err := s.creation(ctx, self, f5g, h)
 			if err != nil {
@@ -279,6 +292,25 @@ func (m *Members) statement(ctx context.Context, appID string, self Self, g Gran
 		MRENCLAVE: strings.ToLower(g.Constellation.MRENCLAVE), N: len(members),
 		Nonce: base64.RawURLEncoding.EncodeToString(nonce), Created: now.Unix()}
 	return st, st.Check()
+}
+
+// sameGroupAndKeys compares what an approval covers, apart from its nonce.
+func sameGroupAndKeys(a, b GenesisStatement) bool {
+	if a.AppID != b.AppID || a.ConstellationID != b.ConstellationID || a.MRENCLAVE != b.MRENCLAVE ||
+		a.ImageDigest != b.ImageDigest || a.N != b.N || len(a.Members) != len(b.Members) || len(a.Handles) != len(b.Handles) {
+		return false
+	}
+	for i := range a.Members {
+		if a.Members[i] != b.Members[i] {
+			return false
+		}
+	}
+	for i := range a.Handles {
+		if a.Handles[i] != b.Handles[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // requireGenesis passes only when the owner approved exactly st.
