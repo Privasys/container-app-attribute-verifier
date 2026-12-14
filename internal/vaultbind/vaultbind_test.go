@@ -57,7 +57,12 @@ func (m member) CanonicalPolicy(_ context.Context, p json.RawMessage) (json.RawM
 	return p, d, err
 }
 
+// stored stores p as the vault would: an unset lifetime becomes the
+// vault's default (normalise_policy).
 func stored(t *testing.T, p vault.KeyPolicy) member {
+	if p.Lifecycle.TTLSeconds == 0 {
+		p.Lifecycle.TTLSeconds = VaultDefaultKeyTTLSeconds
+	}
 	raw, err := json.Marshal(p)
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +128,9 @@ func TestCheckPolicy(t *testing.T) {
 	p = good
 	p.Principals.Tees = nil
 	bad["no TEE"] = p
+	p = good
+	p.Lifecycle.TTLSeconds = 7776000
+	bad["another lifetime"] = p
 	for name, p := range bad {
 		// A single member holding it is enough to refuse.
 		if err := CheckPolicy(ctx, []PolicyMember{ok, ok, stored(t, p)}, "h", expect(), 2); !errors.Is(err, ErrPolicy) {

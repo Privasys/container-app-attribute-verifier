@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"strconv"
 	"strings"
@@ -206,6 +207,10 @@ const (
 	OIDImageDigest = "1.3.6.1.4.1.65230.4.2"
 )
 
+// VaultDefaultKeyTTLSeconds is the vault's DEFAULT_KEY_TTL_SECONDS (30 days),
+// which it writes into a policy created without a lifetime.
+const VaultDefaultKeyTTLSeconds = 2592000
+
 // AttestationServerURL is the only attestation server a verifier TEE
 // principal may name.
 const AttestationServerURL = "https://as.privasys.org/verify"
@@ -296,6 +301,10 @@ func CheckPolicy(ctx context.Context, members []PolicyMember, handle string, e E
 			errs = append(errs, fmt.Errorf("member %d: %w", i, err))
 			continue
 		}
+		// Policies hold no secret (owner, TEE measurements, rules); log what
+		// each member stores, so the owner and Security can read exactly what
+		// a create wrote.
+		log.Printf("vaultbind: stored policy of %s on member %d: %s", handle, i, raw)
 		var stored vault.KeyPolicy
 		if err := json.Unmarshal(raw, &stored); err != nil {
 			return fmt.Errorf("%w: %s on member %d: %v", ErrPolicy, handle, i, err)
@@ -305,6 +314,13 @@ func CheckPolicy(ctx context.Context, members []PolicyMember, handle string, e E
 		}
 		want := e.Build(e.Owner, *stored.Principals.Tees[0].Tee)
 		want.Principals.Tees = stored.Principals.Tees
+		// The vault stores an unset key lifetime as its default (normalise_policy);
+		// put the want side in that stored form so CanonicalPolicy accepts it.
+		// It does not make these keys expire: the vault exempts anchors and the
+		// F5 derivation key from expiry.
+		if want.Lifecycle.TTLSeconds == 0 {
+			want.Lifecycle.TTLSeconds = VaultDefaultKeyTTLSeconds
+		}
 		wantJSON, err := json.Marshal(want)
 		if err != nil {
 			return err

@@ -50,11 +50,7 @@ func bootVault(dataDir, port string, mgr *platform.Manager) *vaultbind.Ready {
 	// and that route still answers 503 until the keys are up. A verifier
 	// never configured stays held, which is the known limit.
 	if _, err := os.Stat(filepath.Join(dataDir, "config.json")); err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := mgr.ConfigComplete(ctx); err != nil {
-			log.Printf("attribute-verifier: config-complete during vault start: %v", err)
-		}
-		cancel()
+		go reportConfigured(mgr)
 	}
 	egress := ratls.NewEgressIdentity(strings.TrimRight(env("PRIVASYS_MANAGER_URL", "http://127.0.0.1:9443"), "/"), os.Getenv("PRIVASYS_CONTAINER_TOKEN"))
 	wait := 5 * time.Second
@@ -125,4 +121,28 @@ func bootServer(port string, gate *vaultbind.GenesisGate) *http.Server {
 		}
 	}()
 	return s
+}
+
+// configCompleteAttempts bounds the boot-phase config-complete report.
+const configCompleteAttempts = 12
+
+// reportConfigured tells the runtime the verifier is configured, retrying
+// with backoff while the manager is slow to answer after a start.
+func reportConfigured(mgr *platform.Manager) {
+	wait := 5 * time.Second
+	for i := 1; i <= configCompleteAttempts; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := mgr.ConfigComplete(ctx)
+		cancel()
+		if err == nil {
+			log.Printf("attribute-verifier: config-complete reported during vault start")
+			return
+		}
+		log.Printf("attribute-verifier: config-complete during vault start, attempt %d of %d: %v", i, configCompleteAttempts, err)
+		time.Sleep(wait)
+		if wait < time.Minute {
+			wait *= 2
+		}
+	}
+	log.Printf("attribute-verifier: ALERT: config-complete not reported; /vault/genesis stays held until a restart")
 }
