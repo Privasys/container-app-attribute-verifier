@@ -22,7 +22,7 @@ const (
 	old   = "7a1bd460f690c89abf644c435b1083ffd704db17da172745a70bbda6c8e64e5f"
 )
 
-func owner() vault.Principal {
+func testOwner() vault.Principal {
 	return vault.Principal{Oidc: &vault.OidcPrincipal{Issuer: "https://privasys.id", Sub: "owner-sub"}}
 }
 
@@ -35,7 +35,7 @@ func tee(digest string) vault.Principal {
 }
 
 func expect() Expect {
-	return Expect{Owner: owner(), AppIDHex: appID, ImageDigestHex: img,
+	return Expect{Owner: testOwner(), AppIDHex: appID, ImageDigestHex: img,
 		Build: func(o vault.Principal, t vault.AttestationProfile) vault.KeyPolicy {
 			return vault.NewAnchorPolicy(o, t, true)
 		}}
@@ -67,7 +67,7 @@ func stored(t *testing.T, p vault.KeyPolicy) member {
 
 func TestCheckPolicy(t *testing.T) {
 	ctx := context.Background()
-	good := vault.NewAnchorPolicy(owner(), *tee(img).Tee, true)
+	good := vault.NewAnchorPolicy(testOwner(), *tee(img).Tee, true)
 	ok := stored(t, good)
 	if err := CheckPolicy(ctx, []PolicyMember{ok, ok, ok}, "h", expect(), 2); err != nil {
 		t.Fatalf("exact policy: %v", err)
@@ -91,7 +91,7 @@ func TestCheckPolicy(t *testing.T) {
 	p := good
 	p.Principals.Owner = vault.Principal{Oidc: &vault.OidcPrincipal{Issuer: "https://privasys.id", Sub: "someone-else"}}
 	bad["another owner"] = p
-	p = vault.NewAnchorPolicy(owner(), *tee(img).Tee, false)
+	p = vault.NewAnchorPolicy(testOwner(), *tee(img).Tee, false)
 	bad["no owner promote"] = p
 	p = good
 	p.Mutability = vault.Mutability{}
