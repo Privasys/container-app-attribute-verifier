@@ -209,7 +209,7 @@ const (
 
 // VaultDefaultKeyTTLSeconds is the vault's DEFAULT_KEY_TTL_SECONDS (30 days),
 // which it writes into a policy created without a lifetime.
-const VaultDefaultKeyTTLSeconds = 2592000
+const VaultDefaultKeyTTLSeconds = vault.DefaultKeyTTLSeconds
 
 // AttestationServerURL is the only attestation server a verifier TEE
 // principal may name.

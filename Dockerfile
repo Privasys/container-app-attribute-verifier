@@ -13,7 +13,7 @@ FROM golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d912
 # they are cloned at pinned commits so the image (and its attested digest)
 # builds from known sources. Keep these equal to build.yml's.
 ARG RA_TLS_CLIENTS_REF=42ecd8bce3b3c50ac1ba18170b58284bc36765ad
-ARG ENCLAVE_VAULTS_CLIENT_REF=596792919d9bd53b3549ed689145c1e73dfdeb58
+ARG ENCLAVE_VAULTS_CLIENT_REF=92a271d080a3269a0257567d6143aa879b6c3427
 RUN apk add --no-cache git && \
     git clone https://github.com/Privasys/ra-tls-clients /siblings/ra-tls-clients && \
     git -C /siblings/ra-tls-clients checkout "${RA_TLS_CLIENTS_REF}" && \
