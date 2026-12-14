@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -42,6 +43,19 @@ func bootVault(dataDir, port string, mgr *platform.Manager) *vaultbind.Ready {
 		defer cancel()
 		_ = boot.Shutdown(ctx)
 	}()
+	// The runtime holds every route but configure until the app reports it
+	// is configured, which the main server does on resume. A verifier
+	// already configured (its configuration is on the volume) reports it
+	// here, so the owner can reach /vault/genesis; everything but /health
+	// and that route still answers 503 until the keys are up. A verifier
+	// never configured stays held, which is the known limit.
+	if _, err := os.Stat(filepath.Join(dataDir, "config.json")); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if err := mgr.ConfigComplete(ctx); err != nil {
+			log.Printf("attribute-verifier: config-complete during vault start: %v", err)
+		}
+		cancel()
+	}
 	egress := ratls.NewEgressIdentity(strings.TrimRight(env("PRIVASYS_MANAGER_URL", "http://127.0.0.1:9443"), "/"), os.Getenv("PRIVASYS_CONTAINER_TOKEN"))
 	wait := 5 * time.Second
 	for {
