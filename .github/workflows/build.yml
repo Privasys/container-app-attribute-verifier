@@ -26,7 +26,7 @@ env:
   IMAGE: ghcr.io/privasys/container-app-attribute-verifier
   # The go.mod replace targets, at the same commits as the Dockerfile's.
   RA_TLS_CLIENTS_REF: 42ecd8bce3b3c50ac1ba18170b58284bc36765ad
-  ENCLAVE_VAULTS_CLIENT_REF: 92a271d080a3269a0257567d6143aa879b6c3427
+  ENCLAVE_VAULTS_CLIENT_REF: 4a48996b3c00faf5a381f6c0dd7187d3c88fcc32
 
 jobs:
   test:

@@ -242,6 +242,9 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 		if err := CheckPolicy(ctx, m.PolicyMembers(), h, e, need); err != nil {
 			return nil, err
 		}
+		if err := CheckExportable(ctx, m.KeyInfoMembers(), h, i == 0 && vault.F5DeriveExportable, need); err != nil {
+			return nil, err
+		}
 	}
 	mac, err := vaultstore.AgreeingMac(m.MacMembers(), f5g.Handle)
 	if err != nil {

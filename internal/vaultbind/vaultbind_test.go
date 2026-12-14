@@ -200,3 +200,35 @@ func TestPolicyFor(t *testing.T) {
 		t.Fatal("a bad port accepted")
 	}
 }
+
+type infoMember struct {
+	exportable bool
+	err        error
+}
+
+func (m infoMember) GetKeyInfo(context.Context, string) (vault.KeyInfo, error) {
+	return vault.KeyInfo{Exportable: m.exportable}, m.err
+}
+
+func TestCheckExportable(t *testing.T) {
+	ctx := context.Background()
+	yes, no, down := infoMember{exportable: true}, infoMember{}, infoMember{err: errors.New("unreachable")}
+	if err := CheckExportable(ctx, []KeyInfoReader{yes, yes, down}, "f5", true, 2); err != nil {
+		t.Fatalf("exportable F5 key: %v", err)
+	}
+	if err := CheckExportable(ctx, []KeyInfoReader{no, no, no}, "anchor", false, 2); err != nil {
+		t.Fatalf("non-exportable anchor: %v", err)
+	}
+	if err := CheckExportable(ctx, []KeyInfoReader{yes, no, yes}, "f5", true, 2); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("one member disagrees: %v", err)
+	}
+	if err := CheckExportable(ctx, []KeyInfoReader{no, no, no}, "f5", true, 2); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("a stranded F5 key: %v", err)
+	}
+	if err := CheckExportable(ctx, []KeyInfoReader{yes, down, down}, "f5", true, 2); err == nil || errors.Is(err, ErrPolicy) {
+		t.Fatalf("too few: %v", err)
+	}
+	if !vault.F5DeriveExportable {
+		t.Fatal("the client's F5 derivation key is not exportable")
+	}
+}

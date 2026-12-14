@@ -353,3 +353,42 @@ func (m *Members) PolicyMembers() []PolicyMember {
 	}
 	return out
 }
+
+// KeyInfoReader is the member call the exportable check needs.
+type KeyInfoReader interface {
+	GetKeyInfo(ctx context.Context, handle string) (vault.KeyInfo, error)
+}
+
+// CheckExportable requires at least need members to report the key's
+// exportable flag as want, and every answering member to agree. The flag is
+// fixed at create and is not part of the policy, so CheckPolicy cannot see
+// it: an F5 derivation key must be exportable (its enclave's export is what
+// moves it to a new group), an anchor must not be.
+func CheckExportable(ctx context.Context, members []KeyInfoReader, handle string, want bool, need int) error {
+	agree := 0
+	var errs []error
+	for i, m := range members {
+		info, err := m.GetKeyInfo(ctx, handle)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("member %d: %w", i, err))
+			continue
+		}
+		if info.Exportable != want {
+			return fmt.Errorf("%w: %s on member %d is exportable=%v, want %v", ErrPolicy, handle, i, info.Exportable, want)
+		}
+		agree++
+	}
+	if agree < need {
+		return fmt.Errorf("vaultbind: %d of %d needed members confirmed the exportable flag of %s: %w", agree, need, handle, errors.Join(errs...))
+	}
+	return nil
+}
+
+// KeyInfoMembers adapts the verified members for CheckExportable.
+func (m *Members) KeyInfoMembers() []KeyInfoReader {
+	out := make([]KeyInfoReader, len(m.Clients))
+	for i, c := range m.Clients {
+		out[i] = c
+	}
+	return out
+}
