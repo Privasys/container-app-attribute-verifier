@@ -51,6 +51,11 @@ type Options struct {
 	// taken from the request's Host.
 	Issuer string
 	Signer *keys.Signer
+	// TokenSigner signs the tokens this verifier issues and checks itself
+	// (challenges and mail-code tokens), which no one else verifies. After
+	// the cut-off Signer is retired and refuses every signature, so these
+	// tokens need their own key; nil means Signer (before the cut-off).
+	TokenSigner *keys.Signer
 	// Pair is the derived key pair after the cut-off (nil before it).
 	Pair    *keys.Pair
 	Archive *archive.Archive
@@ -105,9 +110,13 @@ func New(o Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	tokens := o.TokenSigner
+	if tokens == nil {
+		tokens = o.Signer
+	}
 	s := &Server{o: o,
-		challenges:     holder.NewChallenges(o.Signer, o.Now),
-		mailCodes:      &sources.MailCodes{Signer: o.Signer, Key: o.MailKey, Now: o.Now},
+		challenges:     holder.NewChallenges(tokens, o.Now),
+		mailCodes:      &sources.MailCodes{Signer: tokens, Key: o.MailKey, Now: o.Now},
 		mailPerDevice:  &ratelimit.Limiter{Max: 10, Window: time.Hour, Now: o.Now},
 		mailPerAddress: &ratelimit.Limiter{Max: 5, Window: time.Hour, Now: o.Now},
 		mailResend:     &ratelimit.Limiter{Max: 1, Window: time.Minute, Now: o.Now},

@@ -73,6 +73,7 @@ func main() {
 		pair        *keys.Pair
 		mac         keys.Mac
 		vaultAnchor anchor.Anchor
+		tokenSigner *keys.Signer
 	)
 	if release.CutOff {
 		// After the cut-off the derived pair owns 5.4.3 and 5.4.4; the old
@@ -83,6 +84,12 @@ func main() {
 		mac, vaultAnchor = vr.Mac, vr.Anchor
 		pair, keyAtt = bootPair(mac, mgr)
 		f5.Retire(signer)
+		// Challenges and mail-code tokens are issued and checked only by
+		// this verifier: their own key on the volume, never published and
+		// with no gate, so retiring the old key does not stop every check.
+		if tokenSigner, err = keys.LoadSigner(filepath.Join(dataDir, "token_key")); err != nil {
+			log.Fatalf("token key: %v", err)
+		}
 	}
 
 	backend, err := pebblebackend.Open(filepath.Join(dataDir, "key-ledger"), nil)
@@ -137,7 +144,7 @@ func main() {
 	srv, err := server.New(server.Options{
 		WireIssuance: wire,
 		DataDir:      dataDir, Measurement: measurement, Issuer: os.Getenv("ATTRIBUTE_VERIFIER_ISSUER"),
-		Signer: signer, Pair: pair, Archive: arch, Manager: mgr, KeyAttestation: keyAtt, MailKey: mailKey, Client: client,
+		Signer: signer, TokenSigner: tokenSigner, Pair: pair, Archive: arch, Manager: mgr, KeyAttestation: keyAtt, MailKey: mailKey, Client: client,
 		Manifest: manifest, Now: time.Now,
 		// Enforced in the measured image. There is deliberately no owner
 		// environment channel on the platform, so a deployed verifier
