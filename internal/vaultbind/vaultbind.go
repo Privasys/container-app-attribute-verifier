@@ -325,10 +325,17 @@ func CheckPolicy(ctx context.Context, members []PolicyMember, handle string, e E
 		if err != nil {
 			return err
 		}
-		_, wantDigest, err := m.CanonicalPolicy(ctx, wantJSON)
+		// The vault's pd digests the policy as sent, which leaves fields out
+		// at their defaults; GetPolicy writes every field. Compare the stored
+		// policy with the policy the vault returns, every field written.
+		canon, _, err := m.CanonicalPolicy(ctx, wantJSON)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("member %d: %w", i, err))
 			continue
+		}
+		wantDigest, err := vault.PolicyDigestJSON(canon)
+		if err != nil {
+			return fmt.Errorf("%w: %s on member %d: canonical form: %v", ErrPolicy, handle, i, err)
 		}
 		got, err := vault.PolicyDigestJSON(raw)
 		if err != nil {

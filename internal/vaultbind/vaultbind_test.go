@@ -41,11 +41,13 @@ func expect() Expect {
 		}}
 }
 
-// member stores one policy and canonicalises by the vault's digest of the
-// JSON as given, which is enough to compare like with like.
+// member stores one policy and canonicalises as the vault does: pd is the
+// digest of the JSON as sent, and the policy returned is the vault's form
+// (vaultForm, by the sent JSON's digest, when set; else the JSON as sent).
 type member struct {
-	raw json.RawMessage
-	err error
+	raw       json.RawMessage
+	err       error
+	vaultForm map[string]json.RawMessage
 }
 
 func (m member) GetPolicyRaw(context.Context, string) (json.RawMessage, uint32, error) {
@@ -54,7 +56,53 @@ func (m member) GetPolicyRaw(context.Context, string) (json.RawMessage, uint32, 
 
 func (m member) CanonicalPolicy(_ context.Context, p json.RawMessage) (json.RawMessage, string, error) {
 	d, err := vault.PolicyDigestJSON(p)
+	if f, ok := m.vaultForm[d]; ok {
+		return f, d, err
+	}
 	return p, d, err
+}
+
+// storedF5 is an F5 derivation key's policy exactly as a dev vault member
+// (vault-v0.64.0) returned it from GetPolicy on 2026-12-15: every field
+// written, where the typed Go form leaves empty ones out.
+const storedF5 = `{"version":1,"principals":{"owner":{"Oidc":{"issuer":"https://privasys.id","sub":"r2C7Km0L2j0TbNuIPWd2JaxsayWawjP7jvRtMlBzVPw","required_roles":[]}},"managers":[],"auditors":[],"tees":[{"Tee":{"name":"app:privasys-attribute-verifier / TDX","measurements":[{"Tdx":{"mrtd":"f21e6b48743fe14c2d090078ca1197f09ae4c99438677f2c79901ef80e2aeefe2f9a7eb6e3eb3b5047c4f1511731e5d3","rtmr1":"85229833eab715a9b8dbca227dabfa50c24a965d244e8934ca11f14451757888b4ecf407a946b7b432c0835a54092e83","rtmr2":"596af2f7e8a4f849ccbeff4ab374b6ba05cbc4f02bde555bea3321b0bfddb8784ff2fcf48c50dd20869f98bc1f77e898"}}],"attestation_servers":[{"url":"https://as.privasys.org/verify","pinned_spki_sha256_hex":null}],"required_oids":[{"oid":"1.3.6.1.4.1.65230.4.2","value":"37ff822ddd355dffc3603c4d9877ebadbf22d1fede64406366d14b82a43ba150"},{"oid":"1.3.6.1.4.1.65230.4.1","value":"304e0fe62f80473aa8c768916de8db65"}],"acceptable_tcb_statuses":["ConfigurationAndSWHardeningNeeded"]}}]},"operations":[{"ops":["Mac","ExportKey"],"principals":["AnyTee"],"requires":[]},{"ops":["PromoteProfile"],"principals":["Owner"],"requires":[{"OidcStepUp":{"required_amr":["webauthn"],"operation_bound":true,"fresh_for_seconds":300,"binding":2}}]}],"mutability":{"owner_can":[],"manager_can":[],"immutable":["Operations","Mutability","Owner"]},"lifecycle":{"ttl_seconds":2592000,"auto_migrate_to_next_attestation_profile":false}}`
+
+// The vault's pd covers the policy as sent, not the stored form: the check
+// must compare the stored policy with the vault's returned form.
+func TestCheckPolicyStoredForm(t *testing.T) {
+	ctx := context.Background()
+	e := Expect{
+		Owner:          vault.Principal{Oidc: &vault.OidcPrincipal{Issuer: "https://privasys.id", Sub: "r2C7Km0L2j0TbNuIPWd2JaxsayWawjP7jvRtMlBzVPw"}},
+		AppIDHex:       appID,
+		ImageDigestHex: "37ff822ddd355dffc3603c4d9877ebadbf22d1fede64406366d14b82a43ba150",
+		Build:          newF5Policy,
+	}
+	var st vault.KeyPolicy
+	if err := json.Unmarshal([]byte(storedF5), &st); err != nil {
+		t.Fatal(err)
+	}
+	want := e.Build(e.Owner, *st.Principals.Tees[0].Tee)
+	want.Principals.Tees = st.Principals.Tees
+	want.Lifecycle.TTLSeconds = VaultDefaultKeyTTLSeconds
+	sent, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := vault.PolicyDigestJSON(sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := member{raw: json.RawMessage(storedF5), vaultForm: map[string]json.RawMessage{d: json.RawMessage(storedF5)}}
+	if err := CheckPolicy(ctx, []PolicyMember{m, m, m}, "h", e, 2); err != nil {
+		t.Fatalf("the vault's own stored form refused: %v", err)
+	}
+	// A stored policy that differs from the vault's form of the expected one
+	// is still refused.
+	other := strings.Replace(storedF5, `"ops":["Mac","ExportKey"]`, `"ops":["Mac","ExportKey","Sign"]`, 1)
+	bad := member{raw: json.RawMessage(other), vaultForm: m.vaultForm}
+	if err := CheckPolicy(ctx, []PolicyMember{bad, bad, bad}, "h", e, 2); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("a wider stored policy: got %v, want ErrPolicy", err)
+	}
 }
 
 // stored stores p as the vault would: an unset lifetime becomes the
