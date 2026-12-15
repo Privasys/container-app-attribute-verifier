@@ -202,3 +202,25 @@ func TestAnchorRefusals(t *testing.T) {
 		t.Fatal("version overflow accepted")
 	}
 }
+
+// A sealed anchor (carried to another vault group) gives no state and takes
+// no advance: every user of the anchors (issuance, status, receipts) reads
+// and writes through here.
+func TestAnchorSealedRefused(t *testing.T) {
+	q := &quorum{v: 8, h: anchor.Moved, ok: true}
+	a, _ := NewAnchor(q, appID)
+	if _, _, _, err := a.Load("issuance-ab12"); !errors.Is(err, anchor.ErrConflict) || !errors.Is(err, anchor.ErrMoved) {
+		t.Fatalf("sealed load: %v", err)
+	}
+	if err := anchor.AdvanceWithRetry(a, "issuance-ab12", 8, anchor.Moved, [32]byte{1}); !errors.Is(err, anchor.ErrMoved) || q.v != 8 {
+		t.Fatalf("advance from a seal: %v (now at %d)", err, q.v)
+	}
+	q = &quorum{v: 3, h: [32]byte{7}, ok: true}
+	a, _ = NewAnchor(q, appID)
+	if err := a.Advance("status-ab12", 3, [32]byte{7}, anchor.Moved); !errors.Is(err, anchor.ErrMoved) || q.v != 3 {
+		t.Fatalf("normal use sealing: %v (now at %d)", err, q.v)
+	}
+	if len(q.handles) != 0 {
+		t.Fatal("a seal reached the vault through normal use")
+	}
+}

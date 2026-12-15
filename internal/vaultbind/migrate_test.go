@@ -4,11 +4,14 @@
 package vaultbind
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
 
 	vault "github.com/Privasys/enclave-vaults-client/go/vault"
+
+	"github.com/Privasys/container-app-attribute-verifier/internal/anchor"
 )
 
 // anchorMem is one member's anchor state, with the vault's rules for sync:
@@ -26,8 +29,14 @@ func (a *anchorMem) ReadAnchor(context.Context, string) (vault.AnchorState, erro
 }
 
 func (a *anchorMem) AdvanceAnchor(_ context.Context, _ string, from uint64, prev, next [32]byte) (vault.AnchorState, error) {
-	if a.down || a.s.Version != from || a.s.Hash != prev {
-		return vault.AnchorState{}, errors.New("refused")
+	if a.down {
+		return vault.AnchorState{}, errors.New("down")
+	}
+	if a.s == (vault.AnchorState{Version: from + 1, Hash: next}) {
+		return a.s, nil // AlreadyThere
+	}
+	if a.s.Version != from || a.s.Hash != prev {
+		return vault.AnchorState{}, &vault.AnchorRefusedError{Code: "anchor_mismatch"}
 	}
 	a.s = vault.AnchorState{Version: from + 1, Hash: next}
 	return a.s, nil
@@ -70,46 +79,114 @@ func st(v uint64, b byte) vault.AnchorState {
 	return vault.AnchorState{Version: v, Hash: h}
 }
 
+func sealed(v uint64) vault.AnchorState { return vault.AnchorState{Version: v, Hash: anchor.Moved} }
+
+func all(t *testing.T, ms []*anchorMem, want vault.AnchorState, what string) {
+	t.Helper()
+	for i, m := range ms {
+		if m.s != want {
+			t.Fatalf("%s: member %d at %v, want %v", what, i, m.s, want)
+		}
+	}
+}
+
 func TestCarryAnchor(t *testing.T) {
 	ctx := context.Background()
 
-	// A fresh anchor on the new group takes the old group's state.
-	from, _ := group(t, st(7, 1), st(7, 1), st(7, 1))
+	// A fresh anchor on the new group takes the old group's state, and the
+	// old group is sealed one version on.
+	from, fm := group(t, st(7, 1), st(7, 1), st(7, 1))
 	to, tm := group(t, st(0, 0), st(0, 0), st(0, 0))
 	got, err := carryAnchor(ctx, from, to, "h")
-	if err != nil || got != st(7, 1) {
+	if err != nil || got != (Carried{Handle: "h", Version: 7}) {
 		t.Fatalf("carry: %v %v", got, err)
 	}
-	for i, m := range tm {
-		if m.s != st(7, 1) {
-			t.Fatalf("new member %d at %v", i, m.s)
-		}
-	}
-	// Again: already there, nothing to do.
-	if got, err := carryAnchor(ctx, from, to, "h"); err != nil || got != st(7, 1) {
+	all(t, tm, st(7, 1), "new group")
+	all(t, fm, sealed(8), "old group")
+	// Again: our own seal beside the carried state converges.
+	if got, err := carryAnchor(ctx, from, to, "h"); err != nil || got.Version != 7 {
 		t.Fatalf("second carry: %v %v", got, err)
 	}
+	all(t, fm, sealed(8), "old group after the second carry")
 
-	// The old group with one member behind still answers by quorum.
-	from, fm := group(t, st(4, 2), st(4, 2), st(3, 9))
+	// A stop between the sync and the seal: the retry seals and converges.
+	from, fm = group(t, st(5, 3), st(5, 3), st(5, 3))
+	to, tm = group(t, st(0, 0), st(0, 0), st(0, 0))
+	if _, err := vault.MigrateAnchor(ctx, from, to, "h"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := carryAnchor(ctx, from, to, "h"); err != nil || got.Version != 5 {
+		t.Fatalf("carry after a stop before the seal: %v %v", got, err)
+	}
+	all(t, fm, sealed(6), "old group")
+	all(t, tm, st(5, 3), "new group")
+
+	// A seal on only one member (a stop mid-seal) converges too.
+	from, fm = group(t, st(5, 3), st(5, 3), st(5, 3))
+	to, _ = group(t, st(5, 3), st(5, 3), st(5, 3))
+	fm[0].s = sealed(6)
+	if _, err := carryAnchor(ctx, from, to, "h"); err != nil {
+		t.Fatalf("carry after a partial seal: %v", err)
+	}
+	all(t, fm, sealed(6), "old group")
+
+	// Held pointing at a group already carried from (sealed), with a fresh
+	// new group: refused, nothing written. This is the stale-group rollback.
+	from, _ = group(t, sealed(8), sealed(8), sealed(8))
+	to, tm = group(t, st(0, 0), st(0, 0), st(0, 0))
+	if _, err := carryAnchor(ctx, from, to, "h"); !errors.Is(err, ErrCarry) {
+		t.Fatalf("sealed source: got %v, want ErrCarry", err)
+	}
+	all(t, tm, st(0, 0), "new group beside a sealed source")
+	// Nor when the new group is at another version than the seal's.
+	to, _ = group(t, st(3, 1), st(3, 1), st(3, 1))
+	if _, err := carryAnchor(ctx, from, to, "h"); !errors.Is(err, ErrCarry) {
+		t.Fatalf("sealed source, new at 3: got %v, want ErrCarry", err)
+	}
+
+	// An anchor never advanced is sealed too (0 -> 1); the same old group
+	// beside a fresh new group then refuses (the known limit).
+	from, fm = group(t, st(0, 0), st(0, 0), st(0, 0))
+	to, _ = group(t, st(0, 0), st(0, 0), st(0, 0))
+	if got, err := carryAnchor(ctx, from, to, "h"); err != nil || got.Version != 0 {
+		t.Fatalf("carry at 0: %v %v", got, err)
+	}
+	all(t, fm, sealed(1), "old group sealed at 1")
+	if _, err := carryAnchor(ctx, from, to, "h"); !errors.Is(err, ErrCarry) {
+		t.Fatalf("version-0 seal beside new 0: got %v, want ErrCarry", err)
+	}
+
+	// The old group with one member down still answers and seals by quorum.
+	from, fm = group(t, st(4, 2), st(4, 2), st(3, 9))
 	fm[2].down = true
 	to, _ = group(t, st(0, 0), st(0, 0), st(0, 0))
-	if got, err := carryAnchor(ctx, from, to, "h"); err != nil || got != st(4, 2) {
+	if got, err := carryAnchor(ctx, from, to, "h"); err != nil || got.Version != 4 {
 		t.Fatalf("carry with one old member down: %v %v", got, err)
+	}
+	if fm[0].s != sealed(5) || fm[1].s != sealed(5) {
+		t.Fatalf("seal on the live members: %v %v", fm[0].s, fm[1].s)
 	}
 
 	// The new group ahead of the old one is refused: never move back.
-	from, _ = group(t, st(2, 1), st(2, 1), st(2, 1))
+	from, fm = group(t, st(2, 1), st(2, 1), st(2, 1))
 	to, _ = group(t, st(5, 1), st(5, 1), st(5, 1))
 	if _, err := carryAnchor(ctx, from, to, "h"); !errors.Is(err, ErrCarry) {
 		t.Fatalf("new ahead: got %v, want ErrCarry", err)
 	}
+	all(t, fm, st(2, 1), "old group not sealed after a refusal")
 
 	// The same version with another hash is refused.
 	from, _ = group(t, st(3, 1), st(3, 1), st(3, 1))
 	to, _ = group(t, st(3, 2), st(3, 2), st(3, 2))
 	if _, err := carryAnchor(ctx, from, to, "h"); !errors.Is(err, ErrCarry) {
 		t.Fatalf("diverged: got %v, want ErrCarry", err)
+	}
+
+	// A sealed new group is refused.
+	from, _ = group(t, st(3, 1), st(3, 1), st(3, 1))
+	to, _ = group(t, sealed(2), sealed(2), sealed(2))
+	if _, err := carryAnchor(ctx, from, to, "h"); !errors.Is(err, ErrCarry) {
+		t.Fatalf("sealed new group: got %v, want ErrCarry", err)
 	}
 
 	// An old group below its read quorum is refused, nothing written.
@@ -119,10 +196,34 @@ func TestCarryAnchor(t *testing.T) {
 	if _, err := carryAnchor(ctx, from, to, "h"); !errors.Is(err, ErrCarry) {
 		t.Fatalf("old group down: got %v, want ErrCarry", err)
 	}
-	for i, m := range tm {
-		if m.s != st(0, 0) {
-			t.Fatalf("new member %d written while the old group was down: %v", i, m.s)
-		}
+	all(t, tm, st(0, 0), "new group while the old group was down")
+}
+
+type exp struct {
+	k   []byte
+	err error
+}
+
+func (e exp) ExportKey(context.Context, string) ([]byte, error) { return e.k, e.err }
+
+func TestAgreedExport(t *testing.T) {
+	ctx := context.Background()
+	k1, k2 := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
+	down := exp{err: errors.New("down")}
+	if got, err := agreedExport(ctx, []exporter{exp{k: k1}, exp{k: k1}, exp{k: k1}}, "h", 2); err != nil || !bytes.Equal(got, k1) {
+		t.Fatalf("all agree: %v", err)
+	}
+	if _, err := agreedExport(ctx, []exporter{exp{k: k1}, down, exp{k: k1}}, "h", 2); err != nil {
+		t.Fatalf("one down: %v", err)
+	}
+	if _, err := agreedExport(ctx, []exporter{exp{k: k1}, down, down}, "h", 2); !errors.Is(err, ErrCarry) {
+		t.Fatalf("below quorum: %v", err)
+	}
+	if _, err := agreedExport(ctx, []exporter{exp{k: k1}, exp{k: k2}, exp{k: k1}}, "h", 2); !errors.Is(err, ErrCarry) {
+		t.Fatalf("disagreeing members: %v", err)
+	}
+	if _, err := agreedExport(ctx, []exporter{exp{k: k1[:16]}, exp{k: k1[:16]}}, "h", 2); !errors.Is(err, ErrCarry) {
+		t.Fatalf("short keys: %v", err)
 	}
 }
 

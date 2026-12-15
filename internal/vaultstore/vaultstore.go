@@ -169,6 +169,9 @@ func (a *Anchor) Load(name string) (uint64, [32]byte, bool, error) {
 	if v == 0 {
 		return 0, [32]byte{}, false, fmt.Errorf("%w: the vault reports an anchor at version 0", anchor.ErrConflict)
 	}
+	if hash == anchor.Moved {
+		return 0, [32]byte{}, false, fmt.Errorf("%w (%w): %s at version %d", anchor.ErrConflict, anchor.ErrMoved, name, v)
+	}
 	return v, hash, true, nil
 }
 
@@ -180,6 +183,9 @@ func (a *Anchor) Advance(name string, from uint64, prev, next [32]byte) error {
 	}
 	if from == ^uint64(0) {
 		return errors.New("vaultstore: anchor version overflow")
+	}
+	if prev == anchor.Moved || next == anchor.Moved {
+		return fmt.Errorf("%w (%w): %s is sealed or would be", anchor.ErrConflict, anchor.ErrMoved, name)
 	}
 	if from == 0 && prev != ([32]byte{}) {
 		return fmt.Errorf("%w: a first advance must start from the zero hash", anchor.ErrMismatch)

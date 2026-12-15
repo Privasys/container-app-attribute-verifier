@@ -207,8 +207,9 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 	}
 	carrying := s.Held != nil && s.Held.ID != f5g.Constellation.ID
 	var missing []string
+	var carried []Carried
 	if carrying {
-		if err := s.carry(ctx, self, f5g, m, handles); err != nil {
+		if carried, err = s.carry(ctx, self, f5g, m, handles); err != nil {
 			return nil, err
 		}
 	} else if missing, err = plan(ctx, m.keyMembers(), m.Size, handles); err != nil {
@@ -278,27 +279,29 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 		}
 	}
 	if carrying {
-		log.Printf("vaultbind: anchors carried from group %s to group %s; the old group may be retired", s.Held.ID, f5g.Constellation.ID)
+		parts := make([]string, len(carried))
+		for i, c := range carried {
+			parts[i] = fmt.Sprintf("%s at %d (sealed at %d)", c.Handle, c.Version, c.Version+1)
+		}
+		log.Printf("vaultbind: keys carried from group %s to group %s: F5 key, %s; the old group may be retired", s.Held.ID, f5g.Constellation.ID, strings.Join(parts, ", "))
 	}
 	ok = true
 	return &Ready{Mac: mac, Anchor: a, Members: m}, nil
 }
 
 // carry brings the verifier's keys from the group Held names onto the
-// active group. The F5 key must already be there (it moves with the app's
-// renewal) and must be the same key; each anchor missing on the active group
-// is created at version 0 under its own grant, then every anchor is brought
-// to the old group's quorum state. Nothing here asks for genesis: a key the
-// old group cannot supply stops issuance.
-func (s Start) carry(ctx context.Context, self Self, f5g Grant, m *Members, handles []string) error {
+// active group, in the boot phase (issuance off, so nothing else advances
+// an anchor meanwhile). The F5 key, when missing, is exported from at least
+// R old members that agree and created at the same handle under its own
+// grant; both groups' F5 keys must then Mac a fixed probe alike. Each anchor
+// missing on the active group is created at version 0 under its own grant,
+// then every anchor is carried and sealed on the old group (carryAnchor).
+// Nothing here asks for genesis: a key the old group cannot supply stops
+// issuance.
+func (s Start) carry(ctx context.Context, self Self, f5g Grant, m *Members, handles []string) ([]Carried, error) {
 	missing, err := plan(ctx, m.keyMembers(), m.Size, handles)
 	if err != nil {
-		return err
-	}
-	for _, h := range missing {
-		if h == f5g.Handle {
-			return fmt.Errorf("%w: the F5 key is not on group %s yet (it moves with the app's renewal)", ErrCarry, f5g.Constellation.ID)
-		}
+		return nil, err
 	}
 	og := Grant{AppIDHex: f5g.AppIDHex, Handle: f5g.Handle, AttestationToken: f5g.AttestationToken}
 	og.Constellation.ID = s.Held.ID
@@ -306,48 +309,65 @@ func (s Start) carry(ctx context.Context, self Self, f5g Grant, m *Members, hand
 	og.Constellation.Endpoints = s.Held.Endpoints
 	om, err := Dial(ctx, og, s.Connect)
 	if err != nil {
-		return fmt.Errorf("%w: the old group %s: %v", ErrCarry, s.Held.ID, err)
+		return nil, fmt.Errorf("%w: the old group %s: %v", ErrCarry, s.Held.ID, err)
 	}
 	defer om.Close()
+	oneed := R(om.Size)
+	if len(om.Clients) < oneed {
+		return nil, fmt.Errorf("%w: %d of %d old members verified, %d needed: %s", ErrCarry, len(om.Clients), om.Size, oneed, strings.Join(om.Refused, "; "))
+	}
+	for _, h := range missing {
+		var g Grant
+		var mat []byte
+		if h == f5g.Handle {
+			ex := make([]exporter, len(om.Clients))
+			for i, c := range om.Clients {
+				ex[i] = c
+			}
+			if mat, err = agreedExport(ctx, ex, h, oneed); err != nil {
+				return nil, err
+			}
+			g = f5g
+		} else if g, mat, err = s.creation(ctx, self, f5g, h); err != nil {
+			return nil, err
+		}
+		err = create(ctx, m.keyMembers(), h, g.Grant, mat)
+		clear(mat)
+		if err != nil {
+			return nil, err
+		}
+	}
 	oldMac, err := vaultstore.AgreeingMac(om.MacMembers(), f5g.Handle)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrCarry, err)
+		return nil, fmt.Errorf("%w: %v", ErrCarry, err)
 	}
 	newMac, err := vaultstore.AgreeingMac(m.MacMembers(), f5g.Handle)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrCarry, err)
+		return nil, fmt.Errorf("%w: %v", ErrCarry, err)
 	}
 	if err := sameF5(oldMac, newMac); err != nil {
-		return err
-	}
-	for _, h := range missing {
-		g, mat, err := s.creation(ctx, self, f5g, h)
-		if err != nil {
-			return err
-		}
-		if err := create(ctx, m.keyMembers(), h, g.Grant, mat); err != nil {
-			return err
-		}
+		return nil, err
 	}
 	from, err := om.anchorQuorum()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	to, err := m.anchorQuorum()
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var done []Carried
 	for _, h := range handles {
 		if h == f5g.Handle {
 			continue
 		}
-		st, err := carryAnchor(ctx, from, to, h)
+		c, err := carryAnchor(ctx, from, to, h)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		log.Printf("vaultbind: %s carried at version %d", h, st.Version)
+		done = append(done, c)
 	}
-	return nil
+	return done, nil
 }
 
 // GenesisLife bounds how long a genesis statement may wait for approval.

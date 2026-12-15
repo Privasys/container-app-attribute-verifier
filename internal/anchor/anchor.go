@@ -8,7 +8,10 @@
 // taken only when it matches its anchor.
 package anchor
 
-import "errors"
+import (
+	"crypto/sha256"
+	"errors"
+)
 
 // Blobs is replicated storage outside the enclave. Integrity never comes
 // from it.
@@ -28,6 +31,23 @@ var ErrConflict = errors.New("anchor: the vault members disagree on the anchored
 // same way; only an operator-confirmed repair from the latest published
 // checkpoint clears it.
 var ErrUnsynced = errors.New("anchor: too few vault members hold a synced anchor")
+
+// MovedLabel and Moved seal an anchor the verifier has carried to another
+// vault group: Moved = SHA-256(MovedLabel), a fixed value. No state hash
+// can equal it: every state hash is SHA-256 over input that starts with a
+// 0x00 or 0x01 byte (the receipt tree, RFC 6962), a label followed by a
+// zero byte (the issuance chain), or "{" (the status lists' JSON), while
+// MovedLabel starts with "p" and holds no zero byte; equal hashes would be
+// a SHA-256 collision.
+const MovedLabel = "privasys-av-anchor-moved/v1"
+
+// Moved is the sealed anchor's hash.
+var Moved = sha256.Sum256([]byte(MovedLabel))
+
+// ErrMoved means the anchor was carried to another vault group and sealed
+// here. It is always returned wrapped together with ErrConflict: no state
+// is taken from a sealed anchor and nothing advances it.
+var ErrMoved = errors.New("anchor: the anchor was carried to another vault group")
 
 // ErrMismatch is a compare-and-set refusal: the anchor is not at the
 // version and hash the caller started from.
