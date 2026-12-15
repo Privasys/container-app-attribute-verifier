@@ -69,7 +69,14 @@ func (s *Server) oidNonce(w http.ResponseWriter, r *http.Request, is *Issuance) 
 }
 
 // oidCredential is POST /oid4vci/credential.
-func (s *Server) oidCredential(w http.ResponseWriter, r *http.Request, is *Issuance) {
+func (s *Server) oidCredential(rw http.ResponseWriter, r *http.Request, is *Issuance) {
+	// One line per request, no personal data: the outcome, how many
+	// credentials and how long it took (the vault anchor advances dominate).
+	w := &statusWriter{ResponseWriter: rw, code: 200}
+	issuedN, start := 0, time.Now()
+	defer func() {
+		log.Printf("oid4vci: credential request: status %d, %d issued, %s", w.code, issuedN, time.Since(start).Round(time.Millisecond))
+	}()
 	w.Header().Set("Cache-Control", "no-store")
 	var req oid4vci.Request
 	if err := decode(w, r, credentialBodyMax, &req); err != nil {
@@ -157,6 +164,7 @@ func (s *Server) oidCredential(w http.ResponseWriter, r *http.Request, is *Issua
 		out[i] = map[string]json.RawMessage{"credential": c}
 	}
 	issued = true
+	issuedN = len(creds)
 	writeJSON(w, 200, map[string]any{"credentials": out})
 }
 
@@ -227,4 +235,15 @@ func (s *Server) maybeWire(issuer string) {
 	}
 	s.SetIssuance(is)
 	log.Printf("attribute-verifier: issuance on for %s", issuer)
+}
+
+// statusWriter remembers the status written, for the request log line.
+type statusWriter struct {
+	http.ResponseWriter
+	code int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.code = code
+	w.ResponseWriter.WriteHeader(code)
 }
