@@ -187,6 +187,10 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 	if f5g.AppIDHex != self.AppIDHex || f5g.Handle != expectedHandle(self.AppIDHex, KindF5HMAC, F5Name) {
 		return nil, errors.New("vaultbind: the grant is for another app or handle")
 	}
+	f5g.Tokens = &attTokens{tok: f5g.AttestationToken, exp: tokenExpiry(f5g.AttestationTokenExpiresAt, time.Now()), now: time.Now,
+		fetch: func(ctx context.Context) (string, int64, error) {
+			return FetchAttestationToken(ctx, s.Client, s.BaseURL, s.Identity)
+		}}
 	m, err := Dial(ctx, f5g, s.Connect)
 	if err != nil {
 		return nil, err
@@ -303,7 +307,7 @@ func (s Start) carry(ctx context.Context, self Self, f5g Grant, m *Members, hand
 	if err != nil {
 		return nil, err
 	}
-	og := Grant{AppIDHex: f5g.AppIDHex, Handle: f5g.Handle, AttestationToken: f5g.AttestationToken}
+	og := Grant{AppIDHex: f5g.AppIDHex, Handle: f5g.Handle, AttestationToken: f5g.AttestationToken, Tokens: f5g.Tokens}
 	og.Constellation.ID = s.Held.ID
 	og.Constellation.MRENCLAVE = s.Held.MRENCLAVE
 	og.Constellation.Endpoints = s.Held.Endpoints

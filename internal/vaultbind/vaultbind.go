@@ -47,6 +47,15 @@ type Grant struct {
 	AppIDHex         string        `json:"app_id_hex"`
 	Constellation    Constellation `json:"constellation"`
 	AttestationToken string        `json:"attestation_token"`
+	// AttestationTokenExpiresAt is when AttestationToken stops being
+	// accepted (unix seconds; 0 when the control plane does not say).
+	AttestationTokenExpiresAt int64 `json:"attestation_token_expires_at"`
+	// Tokens, when set, gives the attestation-server bearer for every
+	// connection to the group, refreshed before it expires: a member is
+	// redialled (and its quote verified again) whenever its connection
+	// drops, long after the grant's own token has expired. Nil: the grant's
+	// token, for as long as it lasts.
+	Tokens ratls.TokenSource `json:"-"`
 }
 
 // Connect is how a connection to a member is opened: the manager's
@@ -101,6 +110,9 @@ func Dial(ctx context.Context, g Grant, connect Connect) (*Members, error) {
 	pol, err := policyFor(g.Constellation.MRENCLAVE, g.AttestationToken)
 	if err != nil {
 		return nil, err
+	}
+	if g.Tokens != nil {
+		pol.QuoteVerification.Base = ratls.PrivasysServers(g.Tokens)
 	}
 	m := &Members{Size: len(eps)}
 	seen := map[string]bool{}
