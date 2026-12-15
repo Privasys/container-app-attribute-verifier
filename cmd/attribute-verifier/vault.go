@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"enclave-os-mini/clients/go/ratls"
 
+	"github.com/Privasys/container-app-attribute-verifier/internal/anchor"
 	"github.com/Privasys/container-app-attribute-verifier/internal/keys"
 	"github.com/Privasys/container-app-attribute-verifier/internal/platform"
 	"github.com/Privasys/container-app-attribute-verifier/internal/vaultbind"
@@ -55,12 +57,12 @@ func bootVault(dataDir, port string, mgr *platform.Manager) *vaultbind.Ready {
 	egress := ratls.NewEgressIdentity(strings.TrimRight(env("PRIVASYS_MANAGER_URL", "http://127.0.0.1:9443"), "/"), os.Getenv("PRIVASYS_CONTAINER_TOKEN"))
 	wait := 5 * time.Second
 	for {
-		ready, err := startVault(mgr, egress, gate, inst)
+		ready, err := startVault(dataDir, mgr, egress, gate, inst)
 		if err == nil {
 			log.Printf("attribute-verifier: vault keys up on %d of %d members", len(ready.Members.Clients), ready.Members.Size)
 			return ready
 		}
-		if errors.Is(err, vaultbind.ErrKeysMissing) || errors.Is(err, vaultbind.ErrPolicy) {
+		if errors.Is(err, vaultbind.ErrKeysMissing) || errors.Is(err, vaultbind.ErrPolicy) || errors.Is(err, vaultbind.ErrCarry) {
 			log.Printf("attribute-verifier: ALERT: %v", err)
 		} else {
 			log.Printf("attribute-verifier: vault keys not up yet, retrying in %s: %v", wait, err)
@@ -72,7 +74,7 @@ func bootVault(dataDir, port string, mgr *platform.Manager) *vaultbind.Ready {
 	}
 }
 
-func startVault(mgr *platform.Manager, egress *ratls.EgressIdentity, gate *vaultbind.GenesisGate, inst string) (*vaultbind.Ready, error) {
+func startVault(dataDir string, mgr *platform.Manager, egress *ratls.EgressIdentity, gate *vaultbind.GenesisGate, inst string) (*vaultbind.Ready, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), vaultRunTimeout)
 	defer cancel()
 	leafB64, _, _, err := mgr.AppIdentity(ctx)
@@ -86,6 +88,18 @@ func startVault(mgr *platform.Manager, egress *ratls.EgressIdentity, gate *vault
 	if err := keys.CheckBuildApp(leaf); err != nil {
 		log.Fatalf("attribute-verifier: %v", err)
 	}
+	groups, err := anchor.DirBlobs(filepath.Join(dataDir, "f5v", "group"))
+	if err != nil {
+		return nil, err
+	}
+	raw, err := groups.Get(groupRecordName)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	held, err := vaultbind.ParseGroupRecord(raw)
+	if err != nil {
+		return nil, err
+	}
 	return vaultbind.Start{
 		Client:   &http.Client{Timeout: 20 * time.Second},
 		BaseURL:  os.Getenv("PRIVASYS_CONTROL_PLANE_URL"),
@@ -95,8 +109,20 @@ func startVault(mgr *platform.Manager, egress *ratls.EgressIdentity, gate *vault
 		Leaf:     leaf,
 		Anchors:  []string{"issuance-" + inst, "receipts-" + inst, "status-" + inst},
 		Genesis:  gate.Await,
+		Held:     held,
+		Record: func(r vaultbind.GroupRecord) error {
+			b, err := json.Marshal(r)
+			if err != nil {
+				return err
+			}
+			return groups.Put(groupRecordName, b)
+		},
 	}.Run(ctx)
 }
+
+// groupRecordName is the volume record of the group that held the keys at
+// the last good start: where a carry after a vault roll looks.
+const groupRecordName = "active"
 
 // bootServer answers while the vault keys come up: /health, so the runtime
 // keeps the container, and /vault/genesis for the owner's approval (the

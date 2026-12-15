@@ -161,15 +161,19 @@ func (m macMember) Mac(ctx context.Context, handle string, msg []byte) ([]byte, 
 // Quorum returns the anchor quorum over the verified members, sized by the
 // whole group.
 func (m *Members) Quorum() (vaultstore.Quorum, error) {
-	ms := make([]vault.AnchorMember, len(m.Clients))
-	for i, c := range m.Clients {
-		ms[i] = c
-	}
-	q, err := vault.NewAnchorQuorum(m.Size, ms)
+	q, err := m.anchorQuorum()
 	if err != nil {
 		return nil, err
 	}
 	return quorum{q}, nil
+}
+
+func (m *Members) anchorQuorum() (*vault.AnchorQuorum, error) {
+	ms := make([]vault.AnchorMember, len(m.Clients))
+	for i, c := range m.Clients {
+		ms[i] = c
+	}
+	return vault.NewAnchorQuorum(m.Size, ms)
 }
 
 type quorum struct{ q *vault.AnchorQuorum }

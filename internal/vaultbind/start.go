@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -139,6 +140,14 @@ type Start struct {
 	// (the owner's wallet card). Nil: every create is refused, and missing
 	// keys stop issuance with ErrKeysMissing.
 	Genesis func(ctx context.Context, st GenesisStatement) error
+	// Held is the group that held the keys at the last good start (from
+	// the volume), nil before the first. When the active group is another
+	// one, the anchors are carried from Held and never created by genesis.
+	Held *GroupRecord
+	// Record keeps the active group as the next start's Held, once the
+	// keys are up on it. It must not fail silently: a carry is reported
+	// only after it is kept.
+	Record func(GroupRecord) error
 }
 
 // Ready is the verifier's vault side, checked and ready for issuance.
@@ -196,8 +205,13 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 	for _, name := range s.Anchors {
 		handles = append(handles, expectedHandle(self.AppIDHex, KindAnchor, name))
 	}
-	missing, err := plan(ctx, m.keyMembers(), m.Size, handles)
-	if err != nil {
+	carrying := s.Held != nil && s.Held.ID != f5g.Constellation.ID
+	var missing []string
+	if carrying {
+		if err := s.carry(ctx, self, f5g, m, handles); err != nil {
+			return nil, err
+		}
+	} else if missing, err = plan(ctx, m.keyMembers(), m.Size, handles); err != nil {
 		return nil, err
 	}
 	if len(missing) > 0 {
@@ -258,8 +272,82 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s.Record != nil {
+		if err := s.Record(recordOf(f5g)); err != nil {
+			return nil, fmt.Errorf("vaultbind: keeping the active group: %w", err)
+		}
+	}
+	if carrying {
+		log.Printf("vaultbind: anchors carried from group %s to group %s; the old group may be retired", s.Held.ID, f5g.Constellation.ID)
+	}
 	ok = true
 	return &Ready{Mac: mac, Anchor: a, Members: m}, nil
+}
+
+// carry brings the verifier's keys from the group Held names onto the
+// active group. The F5 key must already be there (it moves with the app's
+// renewal) and must be the same key; each anchor missing on the active group
+// is created at version 0 under its own grant, then every anchor is brought
+// to the old group's quorum state. Nothing here asks for genesis: a key the
+// old group cannot supply stops issuance.
+func (s Start) carry(ctx context.Context, self Self, f5g Grant, m *Members, handles []string) error {
+	missing, err := plan(ctx, m.keyMembers(), m.Size, handles)
+	if err != nil {
+		return err
+	}
+	for _, h := range missing {
+		if h == f5g.Handle {
+			return fmt.Errorf("%w: the F5 key is not on group %s yet (it moves with the app's renewal)", ErrCarry, f5g.Constellation.ID)
+		}
+	}
+	og := Grant{AppIDHex: f5g.AppIDHex, Handle: f5g.Handle, AttestationToken: f5g.AttestationToken}
+	og.Constellation.ID = s.Held.ID
+	og.Constellation.MRENCLAVE = s.Held.MRENCLAVE
+	og.Constellation.Endpoints = s.Held.Endpoints
+	om, err := Dial(ctx, og, s.Connect)
+	if err != nil {
+		return fmt.Errorf("%w: the old group %s: %v", ErrCarry, s.Held.ID, err)
+	}
+	defer om.Close()
+	oldMac, err := vaultstore.AgreeingMac(om.MacMembers(), f5g.Handle)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrCarry, err)
+	}
+	newMac, err := vaultstore.AgreeingMac(m.MacMembers(), f5g.Handle)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrCarry, err)
+	}
+	if err := sameF5(oldMac, newMac); err != nil {
+		return err
+	}
+	for _, h := range missing {
+		g, mat, err := s.creation(ctx, self, f5g, h)
+		if err != nil {
+			return err
+		}
+		if err := create(ctx, m.keyMembers(), h, g.Grant, mat); err != nil {
+			return err
+		}
+	}
+	from, err := om.anchorQuorum()
+	if err != nil {
+		return err
+	}
+	to, err := m.anchorQuorum()
+	if err != nil {
+		return err
+	}
+	for _, h := range handles {
+		if h == f5g.Handle {
+			continue
+		}
+		st, err := carryAnchor(ctx, from, to, h)
+		if err != nil {
+			return err
+		}
+		log.Printf("vaultbind: %s carried at version %d", h, st.Version)
+	}
+	return nil
 }
 
 // GenesisLife bounds how long a genesis statement may wait for approval.
