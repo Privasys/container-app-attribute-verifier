@@ -4,3 +4,4 @@
 # must not be a prerelease (CI checks both). Empty: no vault is accepted,
 # so issuance stays off. A new vault group takes F5 traffic only after an
 # AV release that lists its build here.
+vault-v0.64.0 502d51abceea73ddff72805a6a5ce8c5eb127bead3d621ada7eb7915b4933abd
