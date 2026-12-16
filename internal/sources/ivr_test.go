@@ -9,6 +9,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -383,5 +384,125 @@ func TestIVRNoKeys(t *testing.T) {
 	_, err = CheckIVR(context.Background(), &src, IVRMaterial{IVR: newCase(&mustKey().PublicKey, time.Now()).sign(t, NewTestIV(t))}, nil, "", time.Now())
 	if !errors.Is(err, ivkey.ErrNoVerifiers) {
 		t.Fatalf("empty pin list: %v", err)
+	}
+}
+
+// countingKeys counts key lookups, which may dial.
+type countingKeys struct {
+	IVRKeys
+	n int
+}
+
+func (c *countingKeys) Key(ctx context.Context, kid string) (*ivkey.Key, error) {
+	c.n++
+	return c.IVRKeys.Key(ctx, kid)
+}
+
+// A receipt whose stated exp has passed, or whose typ or alg is wrong, is
+// refused before the key is looked up, even unsigned.
+func TestIVRPreChecksBeforeKeyLookup(t *testing.T) {
+	e := newEnv(t)
+	for name, spoil := range map[string]func(c *ivrCase){
+		"expired":       func(c *ivrCase) { c.claims["exp"] = e.now.Add(-time.Second).Unix() },
+		"exp now":       func(c *ivrCase) { c.claims["exp"] = e.now.Unix() },
+		"no exp":        func(c *ivrCase) { delete(c.claims, "exp") },
+		"wrong typ":     func(c *ivrCase) { c.header["typ"] = "JWT" },
+		"wrong alg":     func(c *ivrCase) { c.header["alg"] = "ES384" },
+		"alg none":      func(c *ivrCase) { c.header["alg"] = "none" },
+		"no typ":        func(c *ivrCase) { delete(c.header, "typ") },
+		"exp as string": func(c *ivrCase) { c.claims["exp"] = "never" },
+	} {
+		c := newCase(&e.device.PublicKey, e.now)
+		spoil(c)
+		tok := c.sign(t, e.iv)
+		// Not signed at all: the pre-checks must not need the signature.
+		unsigned := tok[:strings.LastIndex(tok, ".")+1] + "AAAA"
+		keys := &countingKeys{IVRKeys: e.iv}
+		for _, ivr := range []string{tok, unsigned} {
+			_, err := CheckIVR(context.Background(), keys, IVRMaterial{IVR: ivr, Fields: c.fields},
+				jose.SEC1(&e.device.PublicKey), e.commitment, e.now)
+			if err == nil {
+				t.Fatalf("%s: accepted", name)
+			}
+		}
+		if keys.n != 0 {
+			t.Fatalf("%s: %d key lookups before refusing", name, keys.n)
+		}
+	}
+	// A good receipt does look its key up, once.
+	keys := &countingKeys{IVRKeys: e.iv}
+	c := newCase(&e.device.PublicKey, e.now)
+	if _, err := CheckIVR(context.Background(), keys, IVRMaterial{IVR: c.sign(t, e.iv), Fields: c.fields},
+		jose.SEC1(&e.device.PublicKey), e.commitment, e.now); err != nil || keys.n != 1 {
+		t.Fatalf("%v, %d lookups", err, keys.n)
+	}
+}
+
+// A receipt for a document whose expiry date has passed is refused, even
+// with the receipt itself still valid; the expiry day itself still counts.
+func TestIVRDocumentExpired(t *testing.T) {
+	e := newEnv(t) // now: 2026-12-16 12:00 UTC
+	for doc, ok := range map[string]bool{
+		"2026-12-15": false, // yesterday
+		"2020-01-01": false,
+		"2026-12-16": true, // today is its last valid day
+		"2026-12-17": true,
+	} {
+		c := newCase(&e.device.PublicKey, e.now)
+		c.claims["doc"].(map[string]any)["doc_expiry"] = doc
+		_, err := e.check(t, c, false)
+		if ok && err != nil {
+			t.Fatalf("%s: %v", doc, err)
+		}
+		if !ok && !errors.Is(err, ErrIVRDocExpired) {
+			t.Fatalf("%s: %v", doc, err)
+		}
+	}
+}
+
+// Commitments computed by the identity verifier's own code
+// (verifier/crypto.py commit(value, salt), Python 3.14, and confirmed with
+// node's crypto) are opened by this verifier byte for byte, for an ASCII
+// value and a non-ASCII one (NFC, UTF-8).
+func TestIVRCommitmentVectorsFromTheIdentityVerifier(t *testing.T) {
+	salt1 := jose.B64([]byte{0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f})
+	salt2 := jose.B64([]byte{0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff})
+	if salt1 != "AAECAwQFBgcICQoLDA0ODw" || salt2 != "8PHy8_T19vf4-fr7_P3-_w" {
+		t.Fatalf("salts %s %s", salt1, salt2)
+	}
+	nonASCII := "Zo\u00eb \u00c5ngstr\u00f6m" // "Zoë Ångström"
+	if hex.EncodeToString([]byte(nonASCII)) != "5a6fc3ab20c3856e67737472c3b66d" {
+		t.Fatal("the non-ASCII value is not the UTF-8 the vector was made from")
+	}
+	commitments := map[string]string{
+		"given_name":  "F1DFCC8H8EvXf1hIk0YAB42hYYSWu5lEft4O_cufvWI", // commit("Alice", salt1)
+		"family_name": "v5hAYv48LSbCu1Ods5FhYQeQdtSMGYBwP9Qpw2l6Mz4", // commit("Zoë Ångström", salt2)
+		"birthdate":   "X6sZjWXcMxd2Im21m_MSGfahOMBrSwm1TJkH2evhsN8", // commit("1990-05-17", salt1)
+	}
+	m := IVRMaterial{Fields: map[string]IVRField{
+		"given_name":  {Value: "Alice", Salt: salt1},
+		"family_name": {Value: nonASCII, Salt: salt2},
+		"birthdate":   {Value: "1990-05-17", Salt: salt1},
+	}}
+	got, err := openFields(m, commitments)
+	if err != nil || got["family_name"] != nonASCII || len(got) != 3 {
+		t.Fatalf("%v %v", got, err)
+	}
+	// Through the whole check too, in a receipt carrying these commitments.
+	e := newEnv(t)
+	c := newCase(&e.device.PublicKey, e.now)
+	for f, v := range commitments {
+		c.claims["commitments"].(map[string]any)[f] = v
+	}
+	c.fields = m.Fields
+	r, err := e.check(t, c, false)
+	if err != nil || attrs(r)["family_name_id"] != nonASCII {
+		t.Fatalf("%v %v", r, err)
+	}
+	// The decomposed form (e + combining diaeresis) is other bytes, and
+	// does not open the commitment: no normalisation happens here.
+	m.Fields["family_name"] = IVRField{Value: "Zoe\u0308 \u00c5ngstr\u00f6m", Salt: salt2}
+	if _, err := openFields(m, commitments); err == nil {
+		t.Fatal("a decomposed value opened the NFC commitment")
 	}
 }

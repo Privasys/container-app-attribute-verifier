@@ -53,6 +53,11 @@ type SourceProof struct {
 	NotAfter time.Time
 }
 
+// ErrAlreadyExpired refuses a proof whose exp, rounded down to the first of
+// its month, is already past: a document expiring this month, or material
+// whose own exp falls this month.
+var ErrAlreadyExpired = errors.New("proof: the proof would already be expired (a document expiring this month must be renewed)")
+
 // IssueSource signs a source-check proof with every signer.
 func IssueSource(p SourceProof, signers []jose.RawSigner) (*jose.General, error) {
 	if p.JTI == "" || p.Iss == "" || p.Source == "" || len(p.Attributes) == 0 || p.Holder.Commitment == "" || p.Holder.Device == "" {
@@ -68,7 +73,7 @@ func IssueSource(p SourceProof, signers []jose.RawSigner) (*jose.General, error)
 	}
 	exp := monthFloor(end)
 	if p.Lifetime <= 0 || exp <= p.Now.Unix() {
-		return nil, errors.New("proof: the proof would already be expired (a document expiring this month must be renewed)")
+		return nil, ErrAlreadyExpired
 	}
 	ev := map[string]any{}
 	for k, v := range p.Evidence {

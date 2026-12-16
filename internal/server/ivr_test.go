@@ -27,7 +27,10 @@ import (
 	"github.com/Privasys/container-app-attribute-verifier/internal/sources"
 )
 
-type testIV struct{ priv *ecdsa.PrivateKey }
+type testIV struct {
+	priv *ecdsa.PrivateKey
+	doc  string // doc.doc_expiry; "" is 2031-08-01
+}
 
 func (iv testIV) Key(ctx context.Context, kid string) (*ivkey.Key, error) {
 	if kid != "iv1" {
@@ -51,11 +54,15 @@ func (iv testIV) receipt(t *testing.T, w *wallet, jti string, fields map[string]
 		opened[f] = map[string]any{"value": v, "salt": jose.B64(salt)}
 	}
 	now := time.Now()
+	docExpiry := iv.doc
+	if docExpiry == "" {
+		docExpiry = "2031-08-01"
+	}
 	claims := map[string]any{
 		"v": 1, "jti": jti, "measurement": "sha256:iv", "verifier_id": "privasys-identity",
 		"holder_binding":    holder.DeviceBinding(jose.SEC1(&w.device.PublicKey)),
 		"holder_commitment": w.commitment(),
-		"doc":               map[string]any{"passive_auth": true, "chip_auth": true, "doc_expiry": "2031-08-01"},
+		"doc":               map[string]any{"passive_auth": true, "chip_auth": true, "doc_expiry": docExpiry},
 		"biometric":         map[string]any{"face_match": true, "liveness_score": 0.97},
 		"commitments":       commitments,
 		"iat":               now.Unix(), "exp": now.Add(180 * 24 * time.Hour).Unix(),
@@ -255,4 +262,33 @@ func mustP256(t *testing.T) *ecdsa.PrivateKey {
 func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// A receipt for an expired document yields no proof (so no credential); a
+// document that expires later this month is refused the same way, never
+// with a server error.
+func TestIVRExpiredDocumentRefused(t *testing.T) {
+	h := newHarness(t)
+	h.srv.o.Pair = testPair(t)
+	h.post("/configure", map[string]any{"issuer": "https://av.test"}, 200)
+	w := newWallet(t, h.wp)
+	now := time.Now().UTC()
+	yesterday := now.AddDate(0, 0, -1).Format(time.DateOnly)
+	iv := testIV{priv: mustP256(t), doc: yesterday}
+	h.srv.o.IVKeys = iv
+	out := h.attest(w, "ivr", iv.receipt(t, w, "jti-x", ivrFields), 422)
+	if out["error"] != sources.ErrIVRDocExpired.Error() || out["proofs"] != nil {
+		t.Fatalf("expired document: %v", out)
+	}
+	// The last day of this month, unless that is today (then it is the
+	// expiry-day case, which the unit test covers).
+	last := time.Date(now.Year(), now.Month()+1, 0, 0, 0, 0, 0, time.UTC)
+	if last.Format(time.DateOnly) != now.Format(time.DateOnly) {
+		iv.doc = last.Format(time.DateOnly)
+		h.srv.o.IVKeys = iv
+		out = h.attest(w, "ivr", iv.receipt(t, w, "jti-y", ivrFields), 422)
+		if !strings.Contains(out["error"].(string), "expiring this month") {
+			t.Fatalf("document expiring this month: %v", out)
+		}
+	}
 }

@@ -6,6 +6,7 @@ package server
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
 	"time"
@@ -64,6 +65,10 @@ func (s *Server) issueSource(w http.ResponseWriter, r *http.Request, res *source
 	}
 	sp.Lifetime = life
 	g, err := proof.IssueSource(sp, s.o.Pair.Signers())
+	if errors.Is(err, proof.ErrAlreadyExpired) {
+		writeError(w, 422, err.Error())
+		return
+	}
 	if err != nil {
 		writeError(w, 500, "could not sign the proof")
 		return
