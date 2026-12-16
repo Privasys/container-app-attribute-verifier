@@ -244,3 +244,36 @@ func TestDeriveTokenAndMailKeys(t *testing.T) {
 		}
 	}
 }
+
+// PQC's known-answer vectors for the token and mail-code labels (profile
+// section 7, .operations 4609279), computed with OpenSSL from vectorKey.
+func TestDeriveTokenAndMailVectors(t *testing.T) {
+	const (
+		wantTokenD       = "2b72ef4102004fb882a018822a8334243f41fb4b59cfb4589531154b5a753d15"
+		wantTokenRetry1D = "83612b7942d7f066b461ea28a397c1359c0a5682761de0b76ca62aeaed9caa03"
+		wantMailKey      = "87287ee12874a89936f885d5c9c773320175ed5e23868493837020e06c1abbca"
+	)
+	tk, err := DeriveTokenSigner(testMac(vectorKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testForceRetries = 1
+	tr, err := deriveP256(testMac(vectorKey), LabelToken)
+	testForceRetries = 0
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk, err := DeriveMailKey(testMac(vectorKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string][2]string{
+		"token":         {hex.EncodeToString(tk.Key.D.FillBytes(make([]byte, 32))), wantTokenD},
+		"token retry 1": {hex.EncodeToString(tr.D.FillBytes(make([]byte, 32))), wantTokenRetry1D},
+		"mail-code":     {hex.EncodeToString(mk[:]), wantMailKey},
+	} {
+		if got[0] != got[1] {
+			t.Errorf("%s: %s, want %s", name, got[0], got[1])
+		}
+	}
+}
