@@ -19,9 +19,15 @@ import (
 // The key-derivation labels, registered in the signature profile's
 // "Key-derivation labels" table. Changing one changes the key it names.
 const (
-	LabelES256    = "privasys-verifier-es256-v1"
-	LabelMLDSA65  = "privasys-verifier-mldsa65-v1"
-	LabelCNonce   = "privasys-verifier-cnonce-v1"
+	LabelES256   = "privasys-verifier-es256-v1"
+	LabelMLDSA65 = "privasys-verifier-mldsa65-v1"
+	LabelCNonce  = "privasys-verifier-cnonce-v1"
+	// LabelToken derives the P-256 key that signs the tokens this verifier
+	// issues and checks itself (challenges, mail-code tokens), with a retry
+	// counter like LabelES256. Never published.
+	LabelToken = "privasys-verifier-token-v1"
+	// LabelMailCode derives the HMAC key of the mail-code commitments.
+	LabelMailCode = "privasys-verifier-mailcode-v1"
 	maxES256Tries = 255
 )
 
@@ -47,8 +53,11 @@ func expand32(mac Mac, info []byte) ([]byte, error) {
 }
 
 // es256Info is label || 0x00 || counter.
-func es256Info(counter byte) []byte {
-	return append(append([]byte(LabelES256), 0x00), counter)
+func es256Info(counter byte) []byte { return retryInfo(LabelES256, counter) }
+
+// retryInfo is label || 0x00 || counter, for keys derived with a retry.
+func retryInfo(label string, counter byte) []byte {
+	return append(append([]byte(label), 0x00), counter)
 }
 
 // testForceRetries, when above zero, makes the first that many P-256
@@ -60,9 +69,12 @@ var testForceRetries int
 // library's own import (ecdsa.ParseRawPrivateKey), which refuses zero and
 // values not below the group order; on a refusal the counter goes up, and
 // derivation fails after 255 tries. No reduction of ours.
-func DeriveES256(mac Mac) (*ecdsa.PrivateKey, error) {
+func DeriveES256(mac Mac) (*ecdsa.PrivateKey, error) { return deriveP256(mac, LabelES256) }
+
+// deriveP256 is DeriveES256's method under any label.
+func deriveP256(mac Mac, label string) (*ecdsa.PrivateKey, error) {
 	for c := 0; c < maxES256Tries; c++ {
-		cand, err := expand32(mac, es256Info(byte(c)))
+		cand, err := expand32(mac, retryInfo(label, byte(c)))
 		if err != nil {
 			return nil, err
 		}
@@ -216,6 +228,33 @@ func (p *Pair) EnvelopeKeys() []envelope.Key {
 func DeriveNonceKey(mac Mac) ([32]byte, error) {
 	var out [32]byte
 	k, err := expand32(mac, []byte(LabelCNonce))
+	if err != nil {
+		return out, err
+	}
+	copy(out[:], k)
+	return out, nil
+}
+
+// DeriveTokenSigner derives the key of the tokens this verifier issues and
+// checks itself (challenges, mail-code tokens) from the vault key, so no
+// secret of the verifier lives on its volume (Security, F5 draft 8). It has
+// no gate: it is never published and signs nothing anyone else verifies.
+func DeriveTokenSigner(mac Mac) (*Signer, error) {
+	k, err := deriveP256(mac, LabelToken)
+	if err != nil {
+		return nil, err
+	}
+	kid, err := kidOf(&k.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	return &Signer{Key: k, Kid: kid}, nil
+}
+
+// DeriveMailKey derives the mail-code commitment key from the vault key.
+func DeriveMailKey(mac Mac) ([32]byte, error) {
+	var out [32]byte
+	k, err := expand32(mac, []byte(LabelMailCode))
 	if err != nil {
 		return out, err
 	}

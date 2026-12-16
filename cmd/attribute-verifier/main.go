@@ -85,10 +85,15 @@ func main() {
 		pair, keyAtt = bootPair(mac, mgr)
 		f5.Retire(signer)
 		// Challenges and mail-code tokens are issued and checked only by
-		// this verifier: their own key on the volume, never published and
-		// with no gate, so retiring the old key does not stop every check.
-		if tokenSigner, err = keys.LoadSigner(filepath.Join(dataDir, "token_key")); err != nil {
+		// this verifier: their own keys, derived from the vault key like the
+		// pair (never on the volume, never published, no gate), so retiring
+		// the old key does not stop every check and a host that reads the
+		// volume cannot mint them.
+		if tokenSigner, err = keys.DeriveTokenSigner(mac); err != nil {
 			log.Fatalf("token key: %v", err)
+		}
+		if mailKey, err = keys.DeriveMailKey(mac); err != nil {
+			log.Fatalf("mail key: %v", err)
 		}
 		// Identity verifiers' receipt keys: dialled over RA-TLS through the
 		// manager's egress, only those on the compiled list, their quotes

@@ -207,3 +207,40 @@ func TestLabelsHaveNoZeroByte(t *testing.T) {
 		seen[l] = true
 	}
 }
+
+// The token and mail-code keys come from the vault key under their own
+// labels: the same Mac gives the same keys, distinct from each other and
+// from the pair, and the labels follow the no-zero-byte rule.
+func TestDeriveTokenAndMailKeys(t *testing.T) {
+	mac := func(msg []byte) ([]byte, error) {
+		h := hmac.New(sha256.New, bytes.Repeat([]byte{7}, 32))
+		h.Write(msg)
+		return h.Sum(nil), nil
+	}
+	a, err := DeriveTokenSigner(mac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := DeriveTokenSigner(mac)
+	if a.Kid != b.Kid || a.Gate != nil {
+		t.Fatalf("token key not deterministic or gated: %s %s", a.Kid, b.Kid)
+	}
+	es, _ := DeriveES256(mac)
+	if es.D.Cmp(a.Key.D) == 0 {
+		t.Fatal("the token key equals the ES256 key")
+	}
+	m1, err := DeriveMailKey(mac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, _ := DeriveMailKey(mac)
+	n, _ := DeriveNonceKey(mac)
+	if m1 != m2 || m1 == n {
+		t.Fatal("mail key not deterministic or equals the c_nonce key")
+	}
+	for _, l := range []string{LabelToken, LabelMailCode} {
+		if bytes.IndexByte([]byte(l), 0) >= 0 {
+			t.Fatalf("label %q holds a zero byte", l)
+		}
+	}
+}
