@@ -81,24 +81,46 @@ type Key struct {
 	AppIDHex string
 }
 
+// NegativeTTL is how long a kid no pinned identity verifier attests is
+// refused without a dial.
+const NegativeTTL = time.Minute
+
+// NegativeMax bounds the unknown kids remembered; the oldest goes first.
+const NegativeMax = 256
+
 type entry struct {
 	key Key
 	at  time.Time
 }
 
-// Source finds and caches receipt keys.
+// flight is one dial of a pin in progress; callers that want the same pin
+// meanwhile wait for its result instead of dialling again.
+type flight struct {
+	done chan struct{}
+	key  *Key
+	err  error
+}
+
+// Source finds and caches receipt keys. Dials happen outside its lock, one
+// at a time per pin.
 type Source struct {
 	// Pins is the compiled list (ivpins.Accepted()).
 	Pins []ivpins.Pin
 	Dial Dialer
 	Now  func() time.Time
 
-	mu    sync.Mutex
-	cache map[string]entry
+	mu       sync.Mutex
+	cache    map[string]entry     // kid -> attested key, younger than MaxAge
+	unknown  map[string]time.Time // kid -> when it was found unknown
+	flights  map[string]*flight   // pin app id -> dial in progress
+	gen      uint64               // bumped when the cache is dropped
+	unknownQ []string             // unknown kids, oldest first
 }
 
 // Key returns the attested key with kid, from the cache while it is younger
 // than MaxAge, otherwise by dialling the pinned identity verifiers in order.
+// A kid found unknown on a full round of dials is refused without a dial for
+// NegativeTTL.
 func (s *Source) Key(ctx context.Context, kid string) (*Key, error) {
 	if len(s.Pins) == 0 {
 		return nil, ErrNoVerifiers
@@ -110,61 +132,135 @@ func (s *Source) Key(ctx context.Context, kid string) (*Key, error) {
 		return nil, errors.New("ivkey: no dialer (not on the platform)")
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.Now()
+	s.sweep(now)
+	if e, ok := s.cache[kid]; ok {
+		s.mu.Unlock()
+		k := e.key
+		return &k, nil
+	}
+	if _, ok := s.unknown[kid]; ok {
+		s.mu.Unlock()
+		return nil, ErrUnknownKid
+	}
+	s.mu.Unlock()
+
+	var errs []error
+	for _, pin := range s.Pins {
+		k, err := s.dialPin(ctx, pin)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", pin.AppIDHex, err))
+			continue
+		}
+		if k.Kid == kid {
+			return k, nil
+		}
+	}
+	if len(errs) > 0 {
+		// Not remembered as unknown: a pin that could not be asked may
+		// attest it.
+		return nil, fmt.Errorf("%w: %w", ErrUnknownKid, errors.Join(errs...))
+	}
+	s.mu.Lock()
+	s.remember(kid, s.Now())
+	s.mu.Unlock()
+	return nil, ErrUnknownKid
+}
+
+// sweep drops expired cache and negative entries. s.mu is held.
+func (s *Source) sweep(now time.Time) {
 	for k, e := range s.cache {
 		if now.Sub(e.at) >= MaxAge || now.Before(e.at) {
 			delete(s.cache, k)
 		}
 	}
-	if e, ok := s.cache[kid]; ok {
-		k := e.key
-		return &k, nil
-	}
-	var errs []error
-	for _, pin := range s.Pins {
-		k, found, err := s.fetch(ctx, pin, kid)
-		if err != nil {
-			// A dial or a check that fails drops every cached key: nothing
-			// learnt from an earlier dial is trusted past a failure.
-			s.cache = nil
-			errs = append(errs, fmt.Errorf("%s: %w", pin.AppIDHex, err))
-			continue
+	keep := s.unknownQ[:0]
+	for _, k := range s.unknownQ {
+		at, ok := s.unknown[k]
+		if ok && now.Sub(at) < NegativeTTL && !now.Before(at) {
+			keep = append(keep, k)
+		} else {
+			delete(s.unknown, k)
 		}
+	}
+	s.unknownQ = keep
+}
+
+// remember records kid as unknown, evicting the oldest past NegativeMax.
+// s.mu is held.
+func (s *Source) remember(kid string, now time.Time) {
+	if s.unknown == nil {
+		s.unknown = map[string]time.Time{}
+	}
+	if _, ok := s.unknown[kid]; ok {
+		return
+	}
+	for len(s.unknownQ) >= NegativeMax {
+		delete(s.unknown, s.unknownQ[0])
+		s.unknownQ = s.unknownQ[1:]
+	}
+	s.unknown[kid] = now
+	s.unknownQ = append(s.unknownQ, kid)
+}
+
+// dialPin returns pin's attested key, dialling it unless a dial of the same
+// pin is already in progress, in which case it waits for that one. The lock
+// is never held while dialling. A failed dial drops every cached key:
+// nothing learnt from an earlier dial is trusted past a failure.
+func (s *Source) dialPin(ctx context.Context, pin ivpins.Pin) (*Key, error) {
+	s.mu.Lock()
+	if f, ok := s.flights[pin.AppIDHex]; ok {
+		s.mu.Unlock()
+		select {
+		case <-f.done:
+			return f.key, f.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	f := &flight{done: make(chan struct{})}
+	if s.flights == nil {
+		s.flights = map[string]*flight{}
+	}
+	s.flights[pin.AppIDHex] = f
+	gen := s.gen
+	s.mu.Unlock()
+
+	f.key, f.err = s.fetch(ctx, pin)
+
+	s.mu.Lock()
+	delete(s.flights, pin.AppIDHex)
+	if f.err != nil {
+		s.cache = nil
+		s.gen++
+	} else if gen == s.gen {
+		// Cached only when no failure dropped the cache meanwhile.
 		if s.cache == nil {
 			s.cache = map[string]entry{}
 		}
-		s.cache[k.Kid] = entry{key: *k, at: now}
-		if found {
-			return k, nil
-		}
+		s.cache[f.key.Kid] = entry{key: *f.key, at: s.Now()}
+		// A kid just learnt is no longer unknown.
+		delete(s.unknown, f.key.Kid)
 	}
-	if len(errs) > 0 {
-		return nil, fmt.Errorf("%w: %w", ErrUnknownKid, errors.Join(errs...))
-	}
-	return nil, ErrUnknownKid
+	s.mu.Unlock()
+	close(f.done)
+	return f.key, f.err
 }
 
-// fetch dials pin and returns its attested key, and whether its kid is the
-// one asked for.
-func (s *Source) fetch(ctx context.Context, pin ivpins.Pin, kid string) (*Key, bool, error) {
+// fetch dials pin and returns its attested key.
+func (s *Source) fetch(ctx context.Context, pin ivpins.Pin) (*Key, error) {
 	conn, err := s.Dial.Dial(ctx, pin)
 	if err != nil {
-		return nil, false, fmt.Errorf("dial: %w", err)
+		return nil, fmt.Errorf("dial: %w", err)
 	}
 	defer conn.Close()
-	k, err := attestedKey(conn, pin, kid)
-	if err != nil {
-		return nil, false, err
-	}
-	return k, k.Kid == kid, nil
+	return attestedKey(conn, pin)
 }
 
 // attestedKey checks the leaf's app id against pin, reads the attested key
-// digest, and returns the served key that matches it. When the key set has
-// a key with kid, that is the one checked; otherwise the one whose digest
-// matches (so the cache learns it).
-func attestedKey(conn Attested, pin ivpins.Pin, kid string) (*Key, error) {
+// digest, and returns the served key that matches it, the JWK by whose kid a
+// receipt names it. That kid must appear once in the key set.
+func attestedKey(conn Attested, pin ivpins.Pin) (*Key, error) {
 	oids := conn.OIDs()
 	app := fixed(oids[OIDAppID], 16)
 	if app == nil || hex.EncodeToString(app) != pin.AppIDHex {
@@ -187,27 +283,23 @@ func attestedKey(conn Attested, pin ivpins.Pin, kid string) (*Key, error) {
 	if err := json.Unmarshal(body, &set); err != nil {
 		return nil, fmt.Errorf("key set: %w", err)
 	}
-	var named []jose.JWK
 	for _, j := range set.Keys {
-		if j.Kid == kid {
-			named = append(named, j)
+		k, err := matching(j, want, pin)
+		if err != nil {
+			continue
 		}
-	}
-	switch len(named) {
-	case 0:
-		// Not the kid asked for: learn the attested key, if served, for the
-		// cache, and report the kid as not found.
-		for _, j := range set.Keys {
-			if k, err := matching(j, want, pin); err == nil {
-				return k, nil
+		n := 0
+		for _, o := range set.Keys {
+			if o.Kid == k.Kid {
+				n++
 			}
 		}
-		return nil, errors.New("the key set serves no key matching the attested digest")
-	case 1:
-		return matching(named[0], want, pin)
-	default:
-		return nil, errors.New("the key set repeats the kid")
+		if n != 1 {
+			return nil, errors.New("the key set repeats the attested key's kid")
+		}
+		return k, nil
 	}
+	return nil, errors.New("the key set serves no key matching the attested digest")
 }
 
 // matching returns j as a Key when it is an ES256 P-256 key whose SPKI

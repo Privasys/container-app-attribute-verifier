@@ -14,7 +14,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,7 +39,17 @@ type fakeIV struct {
 	served  []jose.JWK
 	status  int
 	dialErr error
+
+	mu      sync.Mutex
 	dials   int
+	block   chan struct{} // when set, a dial waits for it to close
+	entered chan struct{} // when set, a dial signals it has started
+}
+
+func (f *fakeIV) dialCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dials
 }
 
 func newIV(t *testing.T) *fakeIV {
@@ -53,7 +65,16 @@ func newIV(t *testing.T) *fakeIV {
 }
 
 func (f *fakeIV) Dial(ctx context.Context, p ivpins.Pin) (Attested, error) {
+	f.mu.Lock()
 	f.dials++
+	block, entered := f.block, f.entered
+	f.mu.Unlock()
+	if entered != nil {
+		entered <- struct{}{}
+	}
+	if block != nil {
+		<-block
+	}
 	if f.dialErr != nil {
 		return nil, f.dialErr
 	}
@@ -149,8 +170,8 @@ func TestNoPinsRefuses(t *testing.T) {
 	iv := newIV(t)
 	s := &Source{Dial: iv, Now: time.Now}
 	_, err := s.Key(context.Background(), iv.kid)
-	if !errors.Is(err, ErrNoVerifiers) || !strings.Contains(err.Error(), ivpins.List) || iv.dials != 0 {
-		t.Fatalf("%v, %d dials", err, iv.dials)
+	if !errors.Is(err, ErrNoVerifiers) || !strings.Contains(err.Error(), ivpins.List) || iv.dialCount() != 0 {
+		t.Fatalf("%v, %d dials", err, iv.dialCount())
 	}
 }
 
@@ -161,29 +182,29 @@ func TestCacheExpiryAndDropOnFailure(t *testing.T) {
 	iv := newIV(t)
 	c := &clock{time.Unix(1_800_000_000, 0)}
 	s := source(iv, c)
-	if _, err := s.Key(ctx, iv.kid); err != nil || iv.dials != 1 {
-		t.Fatalf("first: %v, %d dials", err, iv.dials)
+	if _, err := s.Key(ctx, iv.kid); err != nil || iv.dialCount() != 1 {
+		t.Fatalf("first: %v, %d dials", err, iv.dialCount())
 	}
 	c.t = c.t.Add(MaxAge - time.Second)
-	if _, err := s.Key(ctx, iv.kid); err != nil || iv.dials != 1 {
-		t.Fatalf("cached: %v, %d dials", err, iv.dials)
+	if _, err := s.Key(ctx, iv.kid); err != nil || iv.dialCount() != 1 {
+		t.Fatalf("cached: %v, %d dials", err, iv.dialCount())
 	}
 	c.t = c.t.Add(time.Second)
-	if _, err := s.Key(ctx, iv.kid); err != nil || iv.dials != 2 {
-		t.Fatalf("expired: %v, %d dials", err, iv.dials)
+	if _, err := s.Key(ctx, iv.kid); err != nil || iv.dialCount() != 2 {
+		t.Fatalf("expired: %v, %d dials", err, iv.dialCount())
 	}
 	// A miss for another kid re-dials; when that dial fails, the key that
 	// was still cached is gone too.
 	iv.dialErr = errors.New("attestation server refused")
-	if _, err := s.Key(ctx, "other"); err == nil || iv.dials != 3 {
-		t.Fatalf("failed dial: %v, %d dials", err, iv.dials)
+	if _, err := s.Key(ctx, "other"); err == nil || iv.dialCount() != 3 {
+		t.Fatalf("failed dial: %v, %d dials", err, iv.dialCount())
 	}
-	if _, err := s.Key(ctx, iv.kid); err == nil || iv.dials != 4 {
-		t.Fatalf("the cache survived a failed re-dial: %v, %d dials", err, iv.dials)
+	if _, err := s.Key(ctx, iv.kid); err == nil || iv.dialCount() != 4 {
+		t.Fatalf("the cache survived a failed re-dial: %v, %d dials", err, iv.dialCount())
 	}
 	iv.dialErr = nil
-	if _, err := s.Key(ctx, iv.kid); err != nil || iv.dials != 5 {
-		t.Fatalf("recovery: %v, %d dials", err, iv.dials)
+	if _, err := s.Key(ctx, iv.kid); err != nil || iv.dialCount() != 5 {
+		t.Fatalf("recovery: %v, %d dials", err, iv.dialCount())
 	}
 }
 
@@ -200,5 +221,108 @@ func TestRATLSPolicy(t *testing.T) {
 	if err != nil || p.TEE != ratls.TeeTypeTDX || len(p.QuoteVerification.Base) != 1 ||
 		p.QuoteVerification.Base[0].URL != ratls.PrivasysAttestationServer || p.AllowDebugImages {
 		t.Fatalf("policy %+v: %v", p, err)
+	}
+}
+
+// An unknown kid is refused without a dial for NegativeTTL, then asked
+// again; a failed round is not remembered as unknown.
+func TestUnknownKidNegativeCache(t *testing.T) {
+	ctx := context.Background()
+	iv := newIV(t)
+	c := &clock{time.Unix(1_800_000_000, 0)}
+	s := source(iv, c)
+	if _, err := s.Key(ctx, "made-up"); !errors.Is(err, ErrUnknownKid) || iv.dialCount() != 1 {
+		t.Fatalf("first: %v, %d dials", err, iv.dialCount())
+	}
+	c.t = c.t.Add(NegativeTTL - time.Second)
+	if _, err := s.Key(ctx, "made-up"); !errors.Is(err, ErrUnknownKid) || iv.dialCount() != 1 {
+		t.Fatalf("remembered: %v, %d dials", err, iv.dialCount())
+	}
+	// The real kid was learnt on that dial and is served from the cache.
+	if _, err := s.Key(ctx, iv.kid); err != nil || iv.dialCount() != 1 {
+		t.Fatalf("real kid: %v, %d dials", err, iv.dialCount())
+	}
+	c.t = c.t.Add(time.Second)
+	if _, err := s.Key(ctx, "made-up"); !errors.Is(err, ErrUnknownKid) || iv.dialCount() != 2 {
+		t.Fatalf("after the TTL: %v, %d dials", err, iv.dialCount())
+	}
+	// A round that could not ask every pin does not mark the kid unknown.
+	iv.dialErr = errors.New("down")
+	if _, err := s.Key(ctx, "made-up-2"); err == nil || iv.dialCount() != 3 {
+		t.Fatalf("failed round: %v, %d dials", err, iv.dialCount())
+	}
+	iv.dialErr = nil
+	if _, err := s.Key(ctx, "made-up-2"); !errors.Is(err, ErrUnknownKid) || iv.dialCount() != 4 {
+		t.Fatalf("after a failed round: %v, %d dials", err, iv.dialCount())
+	}
+}
+
+// The negative cache holds at most NegativeMax kids; the oldest goes first.
+func TestNegativeCacheBounded(t *testing.T) {
+	ctx := context.Background()
+	iv := newIV(t)
+	c := &clock{time.Unix(1_800_000_000, 0)}
+	s := source(iv, c)
+	for i := 0; i <= NegativeMax; i++ {
+		if _, err := s.Key(ctx, "kid-"+strconv.Itoa(i)); !errors.Is(err, ErrUnknownKid) {
+			t.Fatal(err)
+		}
+	}
+	if len(s.unknown) != NegativeMax || len(s.unknownQ) != NegativeMax {
+		t.Fatalf("%d remembered", len(s.unknown))
+	}
+	n := iv.dialCount()
+	s.Key(ctx, "kid-"+strconv.Itoa(NegativeMax)) // newest: still remembered
+	if iv.dialCount() != n {
+		t.Fatal("the newest unknown kid was dialled again")
+	}
+	s.Key(ctx, "kid-0") // oldest: evicted, so dialled
+	if iv.dialCount() != n+1 {
+		t.Fatal("the oldest unknown kid was not evicted")
+	}
+}
+
+// A dial in progress holds no lock: a cached kid is answered meanwhile, and
+// another miss for the same pin waits for that dial instead of dialling.
+func TestDialOutsideTheLockAndSingleFlight(t *testing.T) {
+	ctx := context.Background()
+	iv := newIV(t)
+	c := &clock{time.Unix(1_800_000_000, 0)}
+	s := source(iv, c)
+	if _, err := s.Key(ctx, iv.kid); err != nil {
+		t.Fatal(err)
+	}
+	iv.mu.Lock()
+	iv.block, iv.entered = make(chan struct{}), make(chan struct{}, 1)
+	block, entered := iv.block, iv.entered
+	iv.mu.Unlock()
+
+	results := make(chan error, 2)
+	go func() { _, err := s.Key(ctx, "made-up-a"); results <- err }()
+	<-entered // the first dial is in progress and blocked
+
+	done := make(chan error, 1)
+	go func() { _, err := s.Key(ctx, iv.kid); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a cached kid waited behind a dial")
+	}
+
+	go func() { _, err := s.Key(ctx, "made-up-b"); results <- err }()
+	// Give the second miss time to join the dial in progress (were it late,
+	// it would dial again and the count below would show it).
+	time.Sleep(200 * time.Millisecond)
+	close(block)
+	for i := 0; i < 2; i++ {
+		if err := <-results; !errors.Is(err, ErrUnknownKid) {
+			t.Fatal(err)
+		}
+	}
+	if iv.dialCount() != 2 {
+		t.Fatalf("%d dials, want 2 (one shared by both misses)", iv.dialCount())
 	}
 }

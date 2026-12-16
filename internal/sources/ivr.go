@@ -58,6 +58,9 @@ var ivrAttrs = map[string]string{
 	"personal_number": "personal_number",
 }
 
+// ErrIVRDocExpired refuses a receipt for a document past its expiry date.
+var ErrIVRDocExpired = errors.New("ivr: the document has expired; verify a valid document")
+
 // IVRKeys finds an identity verifier's attested receipt key.
 type IVRKeys interface {
 	Key(ctx context.Context, kid string) (*ivkey.Key, error)
@@ -127,6 +130,18 @@ func CheckIVR(ctx context.Context, keys IVRKeys, m IVRMaterial, deviceSEC1 []byt
 	if p.Header.Alg != jose.AlgES256 {
 		return nil, errors.New("ivr: the receipt is not ES256")
 	}
+	// A cheap check before the key is looked up, which may dial: a receipt
+	// whose stated exp has passed is refused unread. The exp is checked
+	// again once the signature verifies.
+	var pre struct {
+		Exp json.Number `json:"exp"`
+	}
+	if p.Claims(&pre) != nil {
+		return nil, errors.New("ivr: the receipt's claims are malformed")
+	}
+	if e, err := pre.Exp.Int64(); err != nil || e <= now.Unix() {
+		return nil, errors.New("ivr: the receipt has expired")
+	}
 	key, err := keys.Key(ctx, p.Header.Kid)
 	if err != nil {
 		return nil, fmt.Errorf("ivr: the receipt key: %w", err)
@@ -173,6 +188,11 @@ func CheckIVR(ctx context.Context, keys IVRKeys, m IVRMaterial, deviceSEC1 []byt
 	docExpiry, err := time.Parse(time.DateOnly, c.Doc.DocExpiry)
 	if err != nil {
 		return nil, errors.New("ivr: the receipt gives no document expiry")
+	}
+	// An expired document proves nothing, whatever the receipt's own exp:
+	// its last valid day is doc_expiry (UTC).
+	if !now.Before(docExpiry.AddDate(0, 0, 1)) {
+		return nil, ErrIVRDocExpired
 	}
 	values, err := openFields(m, c.Commitments)
 	if err != nil {
