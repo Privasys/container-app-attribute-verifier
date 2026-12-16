@@ -156,9 +156,6 @@ func TestCheckPolicy(t *testing.T) {
 	p.Principals.Tees = []vault.Principal{tee(old)}
 	bad["not this release"] = p
 	p = good
-	p.Principals.Tees = []vault.Principal{tee(img), tee(img)}
-	bad["this release twice"] = p
-	p = good
 	other := tee(img)
 	other.Tee.RequiredOIDs[0].Value = strings.Repeat("0", 32)
 	p.Principals.Tees = []vault.Principal{other}
@@ -278,5 +275,21 @@ func TestCheckExportable(t *testing.T) {
 	}
 	if !vault.F5DeriveExportable {
 		t.Fatal("the client's F5 derivation key is not exportable")
+	}
+}
+
+// A runtime roll promotes the running release on the new runtime's
+// measurements beside the old ones: two TEE principals for this release,
+// both accepted (dev 2026-12-16).
+func TestCheckPolicyReleaseOnTwoRuntimes(t *testing.T) {
+	ctx := context.Background()
+	oldRT, newRT := tee(img), tee(img)
+	oldRT.Tee.Measurements = []vault.Measurement{{Tdx: &vault.TdxMeasurement{Mrtd: strings.Repeat("a", 96), Rtmr1: strings.Repeat("1", 96), Rtmr2: strings.Repeat("2", 96)}}}
+	newRT.Tee.Measurements = []vault.Measurement{{Tdx: &vault.TdxMeasurement{Mrtd: strings.Repeat("a", 96), Rtmr1: strings.Repeat("3", 96), Rtmr2: strings.Repeat("4", 96)}}}
+	p := vault.NewAnchorPolicy(testOwner(), *oldRT.Tee, true)
+	p.Principals.Tees = []vault.Principal{oldRT, newRT, tee(old)}
+	m := stored(t, p)
+	if err := CheckPolicy(ctx, []PolicyMember{m, m, m}, "h", expect(), 2); err != nil {
+		t.Fatalf("this release on two runtimes refused: %v", err)
 	}
 }

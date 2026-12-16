@@ -256,8 +256,10 @@ var ErrPolicy = errors.New("vaultbind: a vault key's policy is not the expected 
 
 // checkTees validates the key's TEE principals: each requires exactly this
 // verifier's app id and one image digest, names only the Privasys
-// attestation server, and exactly one is this release (the others are
-// older releases awaiting retire).
+// attestation server, and at least one is this release. The others are
+// older releases awaiting retire, or this release again under other runtime
+// measurements: a runtime roll promotes the running release on the new
+// runtime's RTMRs beside the old ones (dev 2026-12-16, tdx-v0.2.178-dev).
 func (e Expect) checkTees(tees []vault.Principal) error {
 	if len(tees) == 0 {
 		return errors.New("no TEE principal")
@@ -293,8 +295,8 @@ func (e Expect) checkTees(tees []vault.Principal) error {
 			own++
 		}
 	}
-	if own != 1 {
-		return fmt.Errorf("%d TEE principals are this release, want exactly 1", own)
+	if own == 0 {
+		return errors.New("no TEE principal is this release")
 	}
 	return nil
 }
