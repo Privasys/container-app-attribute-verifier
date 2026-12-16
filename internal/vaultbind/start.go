@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"enclave-os-mini/clients/go/ratls"
 	vault "github.com/Privasys/enclave-vaults-client/go/vault"
 
 	"github.com/Privasys/container-app-attribute-verifier/internal/keys"
@@ -149,6 +150,9 @@ type Start struct {
 type Ready struct {
 	Mac     keys.Mac
 	Members *Members
+	// Tokens is the refreshed attestation-server bearer the vault
+	// connections use, for the verifier's other RA-TLS dials.
+	Tokens ratls.TokenSource
 }
 
 // R is how many members of a group of n must agree (a majority).
@@ -261,7 +265,7 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 		log.Printf("vaultbind: keys carried from group %s to group %s: F5 key; the old group may be retired", s.Held.ID, f5g.Constellation.ID)
 	}
 	ok = true
-	return &Ready{Mac: mac, Members: m}, nil
+	return &Ready{Mac: mac, Members: m, Tokens: f5g.Tokens}, nil
 }
 
 // carry brings the verifier's key from the group Held names onto the

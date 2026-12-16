@@ -47,7 +47,7 @@ func bootVault(dataDir, port string, mgr *platform.Manager) *vaultbind.Ready {
 	if _, err := os.Stat(filepath.Join(dataDir, "config.json")); err == nil {
 		go reportConfigured(mgr)
 	}
-	egress := ratls.NewEgressIdentity(strings.TrimRight(env("PRIVASYS_MANAGER_URL", "http://127.0.0.1:9443"), "/"), os.Getenv("PRIVASYS_CONTAINER_TOKEN"))
+	egress := newEgress()
 	wait := 5 * time.Second
 	for {
 		ready, err := startVault(dataDir, mgr, egress, gate)
@@ -65,6 +65,12 @@ func bootVault(dataDir, port string, mgr *platform.Manager) *vaultbind.Ready {
 			wait *= 2
 		}
 	}
+}
+
+// newEgress is the manager's egress identity: the verifier's RA-TLS dials
+// go through it, presenting its attested identity without holding the key.
+func newEgress() *ratls.EgressIdentity {
+	return ratls.NewEgressIdentity(strings.TrimRight(env("PRIVASYS_MANAGER_URL", "http://127.0.0.1:9443"), "/"), os.Getenv("PRIVASYS_CONTAINER_TOKEN"))
 }
 
 func startVault(dataDir string, mgr *platform.Manager, egress *ratls.EgressIdentity, gate *vaultbind.GenesisGate) (*vaultbind.Ready, error) {
