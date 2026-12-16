@@ -55,9 +55,13 @@ func main() {
 	if err != nil {
 		log.Fatalf("ledger key: %v", err)
 	}
-	mailKey, err := keys.Secret32(dataDir, "mail_code_key")
-	if err != nil {
-		log.Fatalf("mail key: %v", err)
+	// Before the cut-off the mail-code key is a secret on the volume; after
+	// it, it is derived from the vault key below and never written here.
+	var mailKey [32]byte
+	if !release.CutOff {
+		if mailKey, err = keys.Secret32(dataDir, "mail_code_key"); err != nil {
+			log.Fatalf("mail key: %v", err)
+		}
 	}
 	mgr := platform.NewManager(env("PRIVASYS_MANAGER_URL", "http://127.0.0.1:9443"),
 		os.Getenv("PRIVASYS_CONTAINER_NAME"), os.Getenv("PRIVASYS_CONTAINER_TOKEN"))
@@ -94,6 +98,13 @@ func main() {
 		}
 		if mailKey, err = keys.DeriveMailKey(mac); err != nil {
 			log.Fatalf("mail key: %v", err)
+		}
+		// No stale secret stays on the volume: the volume-held token and
+		// mail-code keys of earlier builds are removed (Security, F5 draft 8).
+		for _, stale := range []string{"token_key", "mail_code_key"} {
+			if err := os.RemoveAll(filepath.Join(dataDir, stale)); err != nil {
+				log.Printf("attribute-verifier: ALERT: removing the stale %s: %v", stale, err)
+			}
 		}
 		// Identity verifiers' receipt keys: dialled over RA-TLS through the
 		// manager's egress, only those on the compiled list, their quotes
