@@ -19,7 +19,7 @@ const StatementLife = oid4vci.NonceValidity
 // statementSet makes each credential request's device statement one-shot
 // (Security, 2026-12-13). A replayed request cannot get credentials for the
 // replayer, whose keys are not in it, but it would spend the victim's daily
-// cap and status-list indices. A statement is reserved when its request
+// cap. A statement is reserved when its request
 // starts, kept once credentials are issued, and released if the request
 // fails, so an honest retry of a failed request still works while two
 // copies in flight never both pass. In memory only: a restart forgets it,

@@ -10,12 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 
-	vault "github.com/Privasys/enclave-vaults-client/go/vault"
-
-	"github.com/Privasys/container-app-attribute-verifier/internal/anchor"
 	"github.com/Privasys/container-app-attribute-verifier/internal/keys"
 )
 
@@ -23,7 +19,8 @@ import (
 // last good start, kept on the volume. The host can see and change it: it
 // only says where to look. Dial still checks every member's build against
 // the compiled list and its quote with the attestation server, and a carry
-// only ever fills anchors the active group does not hold yet.
+// only ever fills the F5 key where the active group does not hold it yet,
+// with the same key the old group holds.
 type GroupRecord struct {
 	ID        string   `json:"id"`
 	MRENCLAVE string   `json:"mrenclave"`
@@ -52,10 +49,10 @@ func recordOf(g Grant) GroupRecord {
 		Endpoints: append([]string(nil), g.Constellation.Endpoints...)}
 }
 
-// ErrCarry means the active group is a new one and the verifier's anchors
-// could not (yet) be carried to it from the group that held them. Issuance
+// ErrCarry means the active group is a new one and the verifier's key
+// could not (yet) be carried to it from the group that held it. Issuance
 // stays off; the old group must stay up.
-var ErrCarry = errors.New("vaultbind: anchors not carried to the new group")
+var ErrCarry = errors.New("vaultbind: the F5 key was not carried to the new group")
 
 // carryProbe is a fixed message both groups' F5 keys must Mac alike: the
 // carried F5 key is the same key, not a new one.
@@ -75,80 +72,6 @@ func sameF5(oldMac, newMac keys.Mac) error {
 	if len(a) == 0 || !bytes.Equal(a, b) {
 		return fmt.Errorf("%w: the new group's F5 key is not the old group's", ErrCarry)
 	}
-	return nil
-}
-
-// Carried is what one anchor's carry did, for the log Vaults reads before
-// retiring the old group.
-type Carried struct {
-	Handle string
-	// Version is the state carried; the old group is sealed at Version+1.
-	Version uint64
-}
-
-// carryAnchor brings one anchor from the old group onto the new one, where
-// it was created at version 0 (now or by an earlier attempt), then seals it
-// on the old group: Advance (v, h) to (v+1, anchor.Moved) on W members, so
-// with R + W > N every later read of the old group sees the seal and no
-// carry can ever take state from it again. The new group is written and
-// read back first, so a stop between the two leaves the old group unsealed
-// and the next attempt converges. The one sealed state accepted is the
-// verifier's own interrupted seal: old at (u, Moved) with the new group at
-// exactly (u-1, h) with u-1 > 0, which is sealed again (the vault
-// accepts only from (u-1, h), or answers that it is already there).
-func carryAnchor(ctx context.Context, from, to *vault.AnchorQuorum, handle string) (Carried, error) {
-	v, h, _, err := from.Load(ctx, handle)
-	if err != nil {
-		return Carried{}, fmt.Errorf("%w: %s on the old group: %v", ErrCarry, handle, err)
-	}
-	nv, nh, _, err := to.Load(ctx, handle)
-	if err != nil {
-		return Carried{}, fmt.Errorf("%w: %s on the new group: %v", ErrCarry, handle, err)
-	}
-	if nh == anchor.Moved {
-		return Carried{}, fmt.Errorf("%w: %s is sealed on the new group", ErrCarry, handle)
-	}
-	if h == anchor.Moved {
-		if v < 2 || nv != v-1 {
-			return Carried{}, fmt.Errorf("%w: %s was already carried away from the old group (sealed at %d); the new group is at %d", ErrCarry, handle, v, nv)
-		}
-		if err := seal(ctx, from, handle, nv, nh); err != nil {
-			return Carried{}, err
-		}
-		return Carried{Handle: handle, Version: nv}, nil
-	}
-	switch {
-	case nv == v && nh == h:
-	case nv > v:
-		return Carried{}, fmt.Errorf("%w: %s is at %d on the new group, ahead of the old group's %d", ErrCarry, handle, nv, v)
-	case nv == v:
-		return Carried{}, fmt.Errorf("%w: %s differs between the groups at version %d", ErrCarry, handle, v)
-	default:
-		if _, err := vault.MigrateAnchor(ctx, from, to, handle); err != nil {
-			return Carried{}, fmt.Errorf("%w: %s: %v", ErrCarry, handle, err)
-		}
-		rv, rh, _, err := to.Load(ctx, handle)
-		if err != nil || rv != v || rh != h {
-			return Carried{}, fmt.Errorf("%w: %s did not read back on the new group at %d (%v)", ErrCarry, handle, v, err)
-		}
-	}
-	// An anchor never advanced (version 0) is sealed too: an unsealed
-	// version 0 on an old group would let a later carry restart a newer
-	// state. A stop between this seal and the record leaves old (1, Moved)
-	// beside new 0, which is refused like a stale group: a known limit,
-	// cleared by the owner (see the runbook).
-	if err := seal(ctx, from, handle, v, h); err != nil {
-		return Carried{}, err
-	}
-	return Carried{Handle: handle, Version: v}, nil
-}
-
-// seal advances the old group's anchor from (v, h) to (v+1, Moved).
-func seal(ctx context.Context, from *vault.AnchorQuorum, handle string, v uint64, h [32]byte) error {
-	if err := from.Advance(ctx, handle, v, h, anchor.Moved); err != nil {
-		return fmt.Errorf("%w: sealing %s on the old group at %d: %v", ErrCarry, handle, v+1, err)
-	}
-	log.Printf("vaultbind: %s sealed on the old group, %d -> %d", handle, v, v+1)
 	return nil
 }
 

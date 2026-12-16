@@ -23,7 +23,6 @@ import (
 
 	vault "github.com/Privasys/enclave-vaults-client/go/vault"
 
-	"github.com/Privasys/container-app-attribute-verifier/internal/anchor"
 	"github.com/Privasys/container-app-attribute-verifier/internal/keys"
 	"github.com/Privasys/container-app-attribute-verifier/internal/owner"
 	"github.com/Privasys/container-app-attribute-verifier/internal/vaultstore"
@@ -72,10 +71,10 @@ func SelfFromLeaf(der []byte) (Self, error) {
 	return s, nil
 }
 
-// Kinds and names of the verifier's vault keys, as the control plane's
-// grant endpoint names them.
+// The kind and name of the verifier's one vault key, as the control plane's
+// grant endpoint names them. The verifier keeps nothing else in the vault
+// (F5 decision 18).
 const (
-	KindAnchor = "anchor"
 	KindF5HMAC = "f5-hmac"
 	F5Name     = "derive"
 )
@@ -118,12 +117,9 @@ func FetchGrant(ctx context.Context, client *http.Client, baseURL, appID string,
 	return g, nil
 }
 
-// expectedHandle is the one handle a kind and name may be at.
-func expectedHandle(appIDHex, kind, name string) string {
-	if kind == KindF5HMAC {
-		return "apps.privasys.org/" + appIDHex + "/f5/derive"
-	}
-	return "apps.privasys.org/" + appIDHex + "/anchors/" + name
+// f5Handle is the one handle the verifier's key may be at.
+func f5Handle(appIDHex string) string {
+	return "apps.privasys.org/" + appIDHex + "/f5/derive"
 }
 
 // Start is what the verifier needs to bring its vault keys up.
@@ -133,16 +129,15 @@ type Start struct {
 	AppID    string // the app's UUID, as the control plane's path names it
 	Identity Identity
 	Connect  Connect
-	Leaf     []byte   // this verifier's identity leaf (DER)
-	Anchors  []string // anchor names: status-, receipts-, issuance-<instance>
+	Leaf     []byte // this verifier's identity leaf (DER)
 	// Genesis approves creating keys no member holds. It must return nil
 	// only after the compiled owner has approved exactly this statement
 	// (the owner's wallet card). Nil: every create is refused, and missing
 	// keys stop issuance with ErrKeysMissing.
 	Genesis func(ctx context.Context, st GenesisStatement) error
-	// Held is the group that held the keys at the last good start (from
-	// the volume), nil before the first. When the active group is another
-	// one, the anchors are carried from Held and never created by genesis.
+	// Held is the group that held the key at the last good start (from the
+	// volume), nil before the first. When the active group is another one,
+	// the key is carried from Held and never created by genesis.
 	Held *GroupRecord
 	// Record keeps the active group as the next start's Held, once the
 	// keys are up on it. It must not fail silently: a carry is reported
@@ -153,28 +148,26 @@ type Start struct {
 // Ready is the verifier's vault side, checked and ready for issuance.
 type Ready struct {
 	Mac     keys.Mac
-	Anchor  anchor.Anchor
 	Members *Members
 }
 
-// R is the quorum size for a group of n.
+// R is how many members of a group of n must agree (a majority).
 func R(n int) int { return n/2 + 1 }
 
 // ErrKeysMissing means no member of the named group holds the verifier's
-// vault keys and no owner approval for creating them was given. Issuance
-// stays off and the verifier pages: a group that lost them, or a group the
-// control plane named in place of the real one, would otherwise silently
-// restart every anchor from genesis and replace the F5 key. A move to a new
-// group is a carry (AnchorMigrate), never a genesis.
+// vault key and no owner approval for creating it was given. Issuance stays
+// off and the verifier pages: a group that lost it, or a group the control
+// plane named in place of the real one, would otherwise silently replace the
+// F5 key, and with it every derived key. A move to a new group is a carry,
+// never a genesis.
 var ErrKeysMissing = errors.New("vaultbind: vault keys missing")
 
-// Run brings the keys up. It dials the group a grant names (members count
-// only once verified) and asks every member about every key. A key some
-// members hold and others do not is refused. Keys no member holds are
-// created only after Genesis approves a statement naming all of them, the
-// group and this release. Every key's stored policy must then be exactly the
-// expected one on at least R members. Only then does it return the agreeing
-// Mac and the anchor.
+// Run brings the key up. It dials the group a grant names (members count
+// only once verified) and asks every member about the key. A key some
+// members hold and others do not is refused. A key no member holds is
+// created only after Genesis approves a statement naming it, the group and
+// this release. Its stored policy must then be exactly the expected one on
+// at least R members. Only then does it return the agreeing Mac.
 func (s Start) Run(ctx context.Context) (*Ready, error) {
 	self, err := SelfFromLeaf(s.Leaf)
 	if err != nil {
@@ -184,7 +177,7 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 	if err != nil {
 		return nil, err
 	}
-	if f5g.AppIDHex != self.AppIDHex || f5g.Handle != expectedHandle(self.AppIDHex, KindF5HMAC, F5Name) {
+	if f5g.AppIDHex != self.AppIDHex || f5g.Handle != f5Handle(self.AppIDHex) {
 		return nil, errors.New("vaultbind: the grant is for another app or handle")
 	}
 	f5g.Tokens = &attTokens{tok: f5g.AttestationToken, exp: tokenExpiry(f5g.AttestationTokenExpiresAt, time.Now()), now: time.Now,
@@ -206,14 +199,10 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 		return nil, fmt.Errorf("vaultbind: %d of %d vault members verified, %d needed: %s", len(m.Clients), m.Size, need, strings.Join(m.Refused, "; "))
 	}
 	handles := []string{f5g.Handle}
-	for _, name := range s.Anchors {
-		handles = append(handles, expectedHandle(self.AppIDHex, KindAnchor, name))
-	}
 	carrying := s.Held != nil && s.Held.ID != f5g.Constellation.ID
 	var missing []string
-	var carried []Carried
 	if carrying {
-		if carried, err = s.carry(ctx, self, f5g, m, handles); err != nil {
+		if err := s.carry(ctx, f5g, m, handles); err != nil {
 			return nil, err
 		}
 	} else if missing, err = plan(ctx, m.keyMembers(), m.Size, handles); err != nil {
@@ -240,40 +229,26 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 		if !sameGroupAndKeys(st, now) {
 			return nil, fmt.Errorf("%w: the group or the missing keys changed after the owner approved", ErrKeysMissing)
 		}
-		for _, h := range missing {
-			g, mat, err := s.creation(ctx, self, f5g, h)
-			if err != nil {
-				return nil, err
-			}
-			if err := create(ctx, m.keyMembers(), h, g.Grant, mat); err != nil {
-				return nil, err
-			}
+		// The F5 key's material is made here and given to every member at
+		// once: it never exists outside this enclave and the vaults.
+		k := make([]byte, 32)
+		if _, err := rand.Read(k); err != nil {
+			return nil, err
+		}
+		err = create(ctx, m.keyMembers(), f5g.Handle, f5g.Grant, k)
+		clear(k)
+		if err != nil {
+			return nil, err
 		}
 	}
 	f5Expect := Expect{Owner: owner.Principal(), AppIDHex: self.AppIDHex, ImageDigestHex: self.ImageDigestHex, Build: newF5Policy}
-	anchorExpect := f5Expect
-	anchorExpect.Build = newAnchorPolicy
-	for i, h := range handles {
-		e := anchorExpect
-		if i == 0 {
-			e = f5Expect
-		}
-		if err := CheckPolicy(ctx, m.PolicyMembers(), h, e, need); err != nil {
-			return nil, err
-		}
-		if err := CheckExportable(ctx, m.KeyInfoMembers(), h, i == 0 && vault.F5DeriveExportable, need); err != nil {
-			return nil, err
-		}
+	if err := CheckPolicy(ctx, m.PolicyMembers(), f5g.Handle, f5Expect, need); err != nil {
+		return nil, err
+	}
+	if err := CheckExportable(ctx, m.KeyInfoMembers(), f5g.Handle, vault.F5DeriveExportable, need); err != nil {
+		return nil, err
 	}
 	mac, err := vaultstore.AgreeingMac(m.MacMembers(), f5g.Handle)
-	if err != nil {
-		return nil, err
-	}
-	q, err := m.Quorum()
-	if err != nil {
-		return nil, err
-	}
-	a, err := vaultstore.NewAnchor(q, self.AppIDHex)
 	if err != nil {
 		return nil, err
 	}
@@ -283,29 +258,22 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 		}
 	}
 	if carrying {
-		parts := make([]string, len(carried))
-		for i, c := range carried {
-			parts[i] = fmt.Sprintf("%s at %d (sealed at %d)", c.Handle, c.Version, c.Version+1)
-		}
-		log.Printf("vaultbind: keys carried from group %s to group %s: F5 key, %s; the old group may be retired", s.Held.ID, f5g.Constellation.ID, strings.Join(parts, ", "))
+		log.Printf("vaultbind: keys carried from group %s to group %s: F5 key; the old group may be retired", s.Held.ID, f5g.Constellation.ID)
 	}
 	ok = true
-	return &Ready{Mac: mac, Anchor: a, Members: m}, nil
+	return &Ready{Mac: mac, Members: m}, nil
 }
 
-// carry brings the verifier's keys from the group Held names onto the
-// active group, in the boot phase (issuance off, so nothing else advances
-// an anchor meanwhile). The F5 key, when missing, is exported from at least
-// R old members that agree and created at the same handle under its own
-// grant; both groups' F5 keys must then Mac a fixed probe alike. Each anchor
-// missing on the active group is created at version 0 under its own grant,
-// then every anchor is carried and sealed on the old group (carryAnchor).
-// Nothing here asks for genesis: a key the old group cannot supply stops
-// issuance.
-func (s Start) carry(ctx context.Context, self Self, f5g Grant, m *Members, handles []string) ([]Carried, error) {
+// carry brings the verifier's key from the group Held names onto the
+// active group, in the boot phase (issuance off). When the F5 key is
+// missing on the active group, it is exported from at least R old members
+// that agree and created at the same handle under its own grant; both
+// groups' F5 keys must then Mac a fixed probe alike. Nothing here asks for
+// genesis: a key the old group cannot supply stops issuance.
+func (s Start) carry(ctx context.Context, f5g Grant, m *Members, handles []string) error {
 	missing, err := plan(ctx, m.keyMembers(), m.Size, handles)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	og := Grant{AppIDHex: f5g.AppIDHex, Handle: f5g.Handle, AttestationToken: f5g.AttestationToken, Tokens: f5g.Tokens}
 	og.Constellation.ID = s.Held.ID
@@ -313,65 +281,37 @@ func (s Start) carry(ctx context.Context, self Self, f5g Grant, m *Members, hand
 	og.Constellation.Endpoints = s.Held.Endpoints
 	om, err := Dial(ctx, og, s.Connect)
 	if err != nil {
-		return nil, fmt.Errorf("%w: the old group %s: %v", ErrCarry, s.Held.ID, err)
+		return fmt.Errorf("%w: the old group %s: %v", ErrCarry, s.Held.ID, err)
 	}
 	defer om.Close()
 	oneed := R(om.Size)
 	if len(om.Clients) < oneed {
-		return nil, fmt.Errorf("%w: %d of %d old members verified, %d needed: %s", ErrCarry, len(om.Clients), om.Size, oneed, strings.Join(om.Refused, "; "))
+		return fmt.Errorf("%w: %d of %d old members verified, %d needed: %s", ErrCarry, len(om.Clients), om.Size, oneed, strings.Join(om.Refused, "; "))
 	}
-	for _, h := range missing {
-		var g Grant
-		var mat []byte
-		if h == f5g.Handle {
-			ex := make([]exporter, len(om.Clients))
-			for i, c := range om.Clients {
-				ex[i] = c
-			}
-			if mat, err = agreedExport(ctx, ex, h, oneed); err != nil {
-				return nil, err
-			}
-			g = f5g
-		} else if g, mat, err = s.creation(ctx, self, f5g, h); err != nil {
-			return nil, err
+	if len(missing) > 0 {
+		ex := make([]exporter, len(om.Clients))
+		for i, c := range om.Clients {
+			ex[i] = c
 		}
-		err = create(ctx, m.keyMembers(), h, g.Grant, mat)
+		mat, err := agreedExport(ctx, ex, f5g.Handle, oneed)
+		if err != nil {
+			return err
+		}
+		err = create(ctx, m.keyMembers(), f5g.Handle, f5g.Grant, mat)
 		clear(mat)
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 	oldMac, err := vaultstore.AgreeingMac(om.MacMembers(), f5g.Handle)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrCarry, err)
+		return fmt.Errorf("%w: %v", ErrCarry, err)
 	}
 	newMac, err := vaultstore.AgreeingMac(m.MacMembers(), f5g.Handle)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrCarry, err)
+		return fmt.Errorf("%w: %v", ErrCarry, err)
 	}
-	if err := sameF5(oldMac, newMac); err != nil {
-		return nil, err
-	}
-	from, err := om.anchorQuorum()
-	if err != nil {
-		return nil, err
-	}
-	to, err := m.anchorQuorum()
-	if err != nil {
-		return nil, err
-	}
-	var done []Carried
-	for _, h := range handles {
-		if h == f5g.Handle {
-			continue
-		}
-		c, err := carryAnchor(ctx, from, to, h)
-		if err != nil {
-			return nil, err
-		}
-		done = append(done, c)
-	}
-	return done, nil
+	return sameF5(oldMac, newMac)
 }
 
 // GenesisLife bounds how long a genesis statement may wait for approval.
@@ -437,32 +377,6 @@ func requireGenesis(ctx context.Context, genesis func(context.Context, GenesisSt
 		return fmt.Errorf("%w on group %s: the owner did not approve: %v", ErrKeysMissing, st.ConstellationID, err)
 	}
 	return nil
-}
-
-// creation returns the grant and material for one approved missing key. The
-// F5 key's material is made here and given to every member at once: it
-// never exists outside this enclave and the vaults.
-func (s Start) creation(ctx context.Context, self Self, f5g Grant, handle string) (Grant, []byte, error) {
-	if handle == f5g.Handle {
-		k := make([]byte, 32)
-		if _, err := rand.Read(k); err != nil {
-			return Grant{}, nil, err
-		}
-		return f5g, k, nil
-	}
-	name := strings.TrimPrefix(handle, "apps.privasys.org/"+self.AppIDHex+"/anchors/")
-	g, err := FetchGrant(ctx, s.Client, s.BaseURL, s.AppID, s.Identity, KindAnchor, name)
-	if err != nil {
-		return Grant{}, nil, err
-	}
-	if g.AppIDHex != self.AppIDHex || g.Handle != handle || !sameGroup(g, f5g) {
-		return Grant{}, nil, errors.New("vaultbind: the anchor grant is for another app, handle or group")
-	}
-	return g, vault.AnchorGenesisMaterial(), nil
-}
-
-func newAnchorPolicy(o vault.Principal, t vault.AttestationProfile) vault.KeyPolicy {
-	return vault.NewAnchorPolicy(o, t, true)
 }
 
 func newF5Policy(o vault.Principal, t vault.AttestationProfile) vault.KeyPolicy {

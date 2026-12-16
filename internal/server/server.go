@@ -93,8 +93,6 @@ type Server struct {
 	discloseLimit  *ratelimit.Limiter
 	issueLimit     *ratelimit.Limiter
 	wiaPolicy      wia.Policy
-	statusTokens   statusCache
-	revocations    revokeState
 	statements     statementSet
 
 	mu         sync.RWMutex
@@ -242,11 +240,6 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.HandleFunc("POST /oid4vci/nonce", s.issuance(s.oidNonce))
 	mux.HandleFunc("POST /oid4vci/credential", s.issuance(s.oidCredential))
-	mux.HandleFunc("GET /status/{path...}", s.issuance(s.statusList))
-	mux.HandleFunc("POST /status/revoke", s.issuance(s.statusRevoke))
-	mux.HandleFunc("GET /receipts/checkpoint", s.issuance(s.checkpoint))
-	mux.HandleFunc("GET /receipts/inclusion", s.issuance(s.inclusion))
-	mux.HandleFunc("GET /receipts/consistency", s.issuance(s.consistency))
 	// Reads answer POST too: the platform's RPC proxy invokes every tool as POST.
 	mux.HandleFunc("GET /evidence/keys/{source}/{kid}", s.gated(s.evidenceKey))
 	mux.HandleFunc("POST /evidence/keys/{source}/{kid}", s.gated(s.evidenceKey))
@@ -412,9 +405,6 @@ func (s *Server) statusBody(out map[string]any) map[string]any {
 	out["card_check"] = s.cards != nil
 	out["github_app"] = s.cfg != nil && s.cfg.GitHub != nil
 	out["require_wia"] = s.o.RequireWIA
-	out["revocation_keys"] = s.cfg != nil && s.cfg.RevocationJWKS != nil
-	lastMin, total := s.revocations.counts(s.o.Now())
-	out["revoked_last_minute"], out["revoked_total"] = lastMin, total
 	if root, err := s.o.Archive.CurrentRoot(); err == nil {
 		out["ledger"] = root
 	}

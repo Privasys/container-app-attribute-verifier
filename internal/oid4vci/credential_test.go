@@ -35,16 +35,15 @@ func testPair(t *testing.T) *keys.Pair {
 
 const vct = "https://vct.privasys.org/verified-attributes/v1"
 
-func spec(h HolderKey, idx int) Spec {
+func spec(h HolderKey, _ int) Spec {
 	return Spec{
 		Iss: issuer, Vct: vct, Holder: h,
 		Attributes: map[string]Attribute{
 			"email":          {Value: "a@example.org", Method: "proven", Source: "google"},
 			"email_verified": {Value: true, Method: "proven", Source: "google"},
 		},
-		Lifetime:  400 * 24 * time.Hour,
-		StatusIdx: idx, StatusURI: "https://verifier.privasys.org/status/1",
-		Now: now.Add(13*time.Hour + 17*time.Minute + 3*time.Second),
+		Lifetime: 400 * 24 * time.Hour,
+		Now:      now.Add(13*time.Hour + 17*time.Minute + 3*time.Second),
 	}
 }
 
@@ -66,7 +65,7 @@ func TestBuildVerifies(t *testing.T) {
 	}
 	raw, _ := json.Marshal(g)
 	c, err := sdjwt.Verify(raw, jose.GeneralPolicy{Typ: TypCredential, Pair: p.Pinned(), Verify: []string{p.ES256.Kid, p.MLDSA.Kid}},
-		sdjwt.Expect{Iss: issuer, Vct: vct, Now: now.Add(14 * time.Hour), Skew: time.Minute, Status: true})
+		sdjwt.Expect{Iss: issuer, Vct: vct, Now: now.Add(14 * time.Hour), Skew: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,13 +137,11 @@ func TestBuildRefusals(t *testing.T) {
 	expired.DocExpiry = expired.Now.Add(time.Hour) // rounds down below now
 	noMethod := spec(h, 1)
 	noMethod.Attributes = map[string]Attribute{"email": {Value: "a@b", Source: "google"}}
-	noStatus := spec(h, 1)
-	noStatus.StatusURI = ""
 	noLife := spec(h, 1)
 	noLife.Lifetime = 0
 	shortLife := spec(h, 1)
 	shortLife.Lifetime = 30 * 24 * time.Hour
-	for name, s := range map[string]Spec{"already expired": expired, "no method": noMethod, "no status": noStatus, "no lifetime": noLife, "lifetime under two months": shortLife} {
+	for name, s := range map[string]Spec{"already expired": expired, "no method": noMethod, "no lifetime": noLife, "lifetime under two months": shortLife} {
 		if _, err := Build(s, p.Signers()); err == nil {
 			t.Errorf("%s: built", name)
 		}

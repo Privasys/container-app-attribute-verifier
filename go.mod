@@ -6,7 +6,6 @@ require (
 	enclave-os-mini/clients/go v0.0.0
 	github.com/Privasys/enclave-vaults-client/go v0.0.0
 	github.com/Privasys/immutable-ledger v1.0.0
-	golang.org/x/mod v0.44.0
 )
 
 require (

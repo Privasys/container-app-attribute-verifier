@@ -340,7 +340,7 @@ func (a *Archive) Republish() {
 	a.publishLocked()
 }
 
-// Root is the ledger's state, for anchoring.
+// Root is the ledger's state, as published.
 type Root struct {
 	Root        string `json:"root"`
 	Version     uint64 `json:"version"`

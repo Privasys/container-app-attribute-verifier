@@ -3,14 +3,14 @@
 
 // Package vaultbind connects the verifier to its vault group with
 // enclave-vaults-client and hands vaultstore what it asks for: one
-// MacMember per member and one Quorum for the anchors.
+// MacMember per member.
 //
 // Order matters (Security, 2026-12-13): a member's answers are counted only
 // after its RA-TLS evidence matched a MRENCLAVE compiled into this binary
 // (vaultpins) and the Privasys attestation server confirmed the quote. The
 // control plane supplies endpoints and a token for the attestation server;
 // neither decides who counts. A member that fails either check never
-// reaches AgreeingMac or the anchor quorum.
+// reaches AgreeingMac.
 package vaultbind
 
 import (
@@ -68,8 +68,8 @@ type Members struct {
 	Clients []*vault.Client
 	// Endpoints are the verified members' endpoints, in Clients' order.
 	Endpoints []string
-	// Size is the group size, which the anchor quorum's R and W are taken
-	// from: the unreachable or unverified members still count in n.
+	// Size is the group size, which R is taken from: the unreachable or
+	// unverified members still count in n.
 	Size int
 	// Refused names each endpoint left out and why, for logs.
 	Refused []string
@@ -170,52 +170,6 @@ func (m macMember) Mac(ctx context.Context, handle string, msg []byte) ([]byte, 
 	return out, err
 }
 
-// Quorum returns the anchor quorum over the verified members, sized by the
-// whole group.
-func (m *Members) Quorum() (vaultstore.Quorum, error) {
-	q, err := m.anchorQuorum()
-	if err != nil {
-		return nil, err
-	}
-	return quorum{q}, nil
-}
-
-func (m *Members) anchorQuorum() (*vault.AnchorQuorum, error) {
-	ms := make([]vault.AnchorMember, len(m.Clients))
-	for i, c := range m.Clients {
-		ms[i] = c
-	}
-	return vault.NewAnchorQuorum(m.Size, ms)
-}
-
-type quorum struct{ q *vault.AnchorQuorum }
-
-// mapErr turns the client's anchor errors into vaultstore's. ErrAnchorQuorum
-// (too few members accepted) stays as it is: a transient failure, retried
-// with the same values.
-func mapErr(err error) error {
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, vault.ErrAnchorUnsynced):
-		return fmt.Errorf("%w: %v", vaultstore.ErrQuorumUnsynced, err)
-	case errors.Is(err, vault.ErrAnchorConflict):
-		return fmt.Errorf("%w: %v", vaultstore.ErrQuorumConflict, err)
-	case errors.Is(err, vault.ErrAnchorMismatch):
-		return fmt.Errorf("%w: %v", vaultstore.ErrQuorumMismatch, err)
-	}
-	return err
-}
-
-func (q quorum) AnchorLoad(ctx context.Context, handle string) (uint64, [32]byte, bool, error) {
-	v, h, ok, err := q.q.Load(ctx, handle)
-	return v, h, ok, mapErr(err)
-}
-
-func (q quorum) AnchorAdvance(ctx context.Context, handle string, from uint64, prev, next [32]byte) error {
-	return mapErr(q.q.Advance(ctx, handle, from, prev, next))
-}
-
 // The OIDs a verifier TEE principal must require: its app id and image
 // digest, nothing else.
 const (
@@ -245,8 +199,8 @@ type Expect struct {
 	// values (lowercase hex), read from its own attestation.
 	AppIDHex       string
 	ImageDigestHex string
-	// Build is the vault's only shape for the key, vault.NewAnchorPolicy or
-	// vault.NewF5DerivePolicy, with owner promotion on.
+	// Build is the vault's only shape for the key, vault.NewF5DerivePolicy
+	// with owner promotion on.
 	Build func(owner vault.Principal, tee vault.AttestationProfile) vault.KeyPolicy
 }
 
@@ -334,8 +288,8 @@ func CheckPolicy(ctx context.Context, members []PolicyMember, handle string, e E
 		want.Principals.Tees = stored.Principals.Tees
 		// The vault stores an unset key lifetime as its default (normalise_policy);
 		// put the want side in that stored form so CanonicalPolicy accepts it.
-		// It does not make these keys expire: the vault exempts anchors and the
-		// F5 derivation key from expiry.
+		// It does not make the key expire: the vault exempts the F5
+		// derivation key from expiry.
 		if want.Lifecycle.TTLSeconds == 0 {
 			want.Lifecycle.TTLSeconds = VaultDefaultKeyTTLSeconds
 		}
@@ -387,8 +341,8 @@ type KeyInfoReader interface {
 // CheckExportable requires at least need members to report the key's
 // exportable flag as want, and every answering member to agree. The flag is
 // fixed at create and is not part of the policy, so CheckPolicy cannot see
-// it: an F5 derivation key must be exportable (its enclave's export is what
-// moves it to a new group), an anchor must not be.
+// it: the F5 derivation key must be exportable (its enclave's export is
+// what moves it to a new group).
 func CheckExportable(ctx context.Context, members []KeyInfoReader, handle string, want bool, need int) error {
 	agree := 0
 	var errs []error

@@ -144,7 +144,7 @@ func TestGeneralRefusals(t *testing.T) {
 			sig(m, 0)["protected"] = B64([]byte(`{"alg":"ES256","kid":"kid-es"}`))
 		}),
 		"wrong typ": mutate(t, good, func(m map[string]any) {
-			sig(m, 0)["protected"] = B64([]byte(`{"alg":"ES256","kid":"kid-es","typ":"statuslist+jwt"}`))
+			sig(m, 0)["protected"] = B64([]byte(`{"alg":"ES256","kid":"kid-es","typ":"other+jwt"}`))
 		}),
 		"crit": mutate(t, good, func(m map[string]any) {
 			sig(m, 0)["protected"] = B64([]byte(`{"alg":"ES256","kid":"kid-es","typ":"dc+sd-jwt","crit":["b64"]}`))

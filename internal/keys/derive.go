@@ -22,7 +22,6 @@ const (
 	LabelES256    = "privasys-verifier-es256-v1"
 	LabelMLDSA65  = "privasys-verifier-mldsa65-v1"
 	LabelCNonce   = "privasys-verifier-cnonce-v1"
-	LabelIssuance = "privasys-verifier-issuance-v1"
 	maxES256Tries = 255
 )
 
@@ -180,8 +179,8 @@ func (p *Pair) Pinned() []jose.PinnedKey {
 	}
 }
 
-// envSigner adapts a verifier key to envelope.Signer (checkpoints and
-// counter-signatures). Its gate must be set, as for rawSigner.
+// envSigner adapts a verifier key to envelope.Signer (the archive's signed
+// records). Its gate must be set, as for rawSigner.
 type envSigner struct{ r rawSigner }
 
 func (e envSigner) Alg() string {
@@ -217,18 +216,6 @@ func (p *Pair) EnvelopeKeys() []envelope.Key {
 func DeriveNonceKey(mac Mac) ([32]byte, error) {
 	var out [32]byte
 	k, err := expand32(mac, []byte(LabelCNonce))
-	if err != nil {
-		return out, err
-	}
-	copy(out[:], k)
-	return out, nil
-}
-
-// DeriveIssuanceKey derives the AES-256-GCM key that encrypts the issuance
-// record in replicated storage, under its own label.
-func DeriveIssuanceKey(mac Mac) ([32]byte, error) {
-	var out [32]byte
-	k, err := expand32(mac, []byte(LabelIssuance))
 	if err != nil {
 		return out, err
 	}

@@ -54,3 +54,37 @@ func (l *Limiter) sweep(cut time.Time) {
 		}
 	}
 }
+
+// AllowN records n events for key at once, only if they all fit in the
+// window; otherwise it records none and returns the wait until the oldest
+// event leaves the window.
+func (l *Limiter) AllowN(key string, n int) (bool, time.Duration) {
+	now := l.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.events == nil {
+		l.events = map[string][]time.Time{}
+	}
+	cut := now.Add(-l.Window)
+	kept := l.events[key][:0]
+	for _, t := range l.events[key] {
+		if t.After(cut) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept)+n > l.Max {
+		l.events[key] = kept
+		if len(kept) == 0 {
+			return false, l.Window
+		}
+		return false, kept[0].Add(l.Window).Sub(now)
+	}
+	for i := 0; i < n; i++ {
+		kept = append(kept, now)
+	}
+	l.events[key] = kept
+	if len(l.events) > 100_000 {
+		l.sweep(cut)
+	}
+	return true, 0
+}

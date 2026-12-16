@@ -2,8 +2,9 @@
 // Licensed under the GNU Affero General Public License v3.0. See LICENSE.
 
 // Package envelope seals and opens the signed envelope that the monitor's
-// checkpoints (format v2) share with the verifiers' receipt log, so one
-// auditor tool checks the signatures of both and dispatches on the tree.
+// checkpoints (format v2) share with the verifier's signed archive records,
+// so one auditor tool checks the signatures of both and dispatches on the
+// tree.
 //
 // The rules (F5 plan section 4, monitor checkpoint v2 spec):
 //

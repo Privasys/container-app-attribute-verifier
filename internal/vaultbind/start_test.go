@@ -79,23 +79,23 @@ func TestFetchGrant(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if body["kind"] == "f5-hmac" {
+		if r.URL.Path == "/api/v1/apps/refused/tee-keys/grant" {
 			w.WriteHeader(http.StatusConflict)
 			w.Write([]byte(`{"error":"the f5-hmac key is not available in this environment yet"}`))
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
-		w.Write([]byte(`{"grant":"g","handle":"apps.privasys.org/` + appID + `/anchors/status-ab","app_id_hex":"` + appID + `","constellation":{"id":"c","endpoints":["a:1","b:2","c:3"],"mrenclave":"` + strings.Repeat("ab", 32) + `","threshold":2},"attestation_token":"t"}`))
+		w.Write([]byte(`{"grant":"g","handle":"apps.privasys.org/` + appID + `/f5/derive","app_id_hex":"` + appID + `","constellation":{"id":"c","endpoints":["a:1","b:2","c:3"],"mrenclave":"` + strings.Repeat("ab", 32) + `","threshold":2},"attestation_token":"t"}`))
 	}))
 	defer srv.Close()
-	g, err := FetchGrant(context.Background(), srv.Client(), srv.URL+"/", "304e0fe6-x", ident{}, KindAnchor, "status-ab")
+	g, err := FetchGrant(context.Background(), srv.Client(), srv.URL+"/", "304e0fe6-x", ident{}, KindF5HMAC, F5Name)
 	if err != nil || g.Grant != "g" || len(g.Constellation.Endpoints) != 3 || g.AttestationToken != "t" {
 		t.Fatalf("%+v %v", g, err)
 	}
-	if got.URL.Path != "/api/v1/apps/304e0fe6-x/tee-keys/grant" || got.Header.Get("X-Privasys-App-Evidence") != "ev" || body["name"] != "status-ab" {
+	if got.URL.Path != "/api/v1/apps/304e0fe6-x/tee-keys/grant" || got.Header.Get("X-Privasys-App-Evidence") != "ev" || body["kind"] != "f5-hmac" || body["name"] != "derive" {
 		t.Fatalf("request %s %v %v", got.URL.Path, got.Header, body)
 	}
-	if _, err := FetchGrant(context.Background(), srv.Client(), srv.URL, "x", ident{}, KindF5HMAC, F5Name); err == nil || !strings.Contains(err.Error(), "not available") {
+	if _, err := FetchGrant(context.Background(), srv.Client(), srv.URL, "refused", ident{}, KindF5HMAC, F5Name); err == nil || !strings.Contains(err.Error(), "not available") {
 		t.Fatalf("refusal: %v", err)
 	}
 }
@@ -128,11 +128,11 @@ func (k *km) CreateKey(_ context.Context, _ string, m []byte, _ string) (uint64,
 
 func TestPlanAndCreate(t *testing.T) {
 	ctx := context.Background()
-	// Nobody holds either key: both are missing, nothing is created yet.
+	// Nobody holds the key: it is missing, nothing is created yet.
 	a, b, c := &km{}, &km{}, &km{}
 	ms := []keyMember{a, b, c}
-	missing, err := plan(ctx, ms, 3, []string{"f5", "anchor"})
-	if err != nil || len(missing) != 2 || len(a.created) != 0 {
+	missing, err := plan(ctx, ms, 3, []string{"f5"})
+	if err != nil || len(missing) != 1 || len(a.created) != 0 {
 		t.Fatalf("%v %v", missing, err)
 	}
 	// create puts the same material on every member.
@@ -185,9 +185,8 @@ func TestGenesisNeedsTheOwner(t *testing.T) {
 }
 
 func TestHandlesAndR(t *testing.T) {
-	if expectedHandle(appID, KindF5HMAC, F5Name) != "apps.privasys.org/"+appID+"/f5/derive" ||
-		expectedHandle(appID, KindAnchor, "status-ab") != "apps.privasys.org/"+appID+"/anchors/status-ab" {
-		t.Fatal("handles")
+	if f5Handle(appID) != "apps.privasys.org/"+appID+"/f5/derive" {
+		t.Fatal("handle")
 	}
 	if R(3) != 2 || R(4) != 3 || R(5) != 3 {
 		t.Fatal("R")

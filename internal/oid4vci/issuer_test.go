@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Privasys/container-app-attribute-verifier/internal/jose"
+	"github.com/Privasys/container-app-attribute-verifier/internal/ratelimit"
 	"github.com/Privasys/container-app-attribute-verifier/internal/sdjwt"
 )
 
@@ -29,83 +30,13 @@ func (f *fakeAttest) Check(k HolderKey, nonce string, att json.RawMessage) error
 	return f.refuse
 }
 
-type fakeStatus struct {
-	mu      sync.Mutex
-	next    int
-	revoked []int
-}
-
-func (f *fakeStatus) Allocate() (int, string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.next += 1000
-	return f.next, "https://verifier.privasys.org/status/1", nil
-}
-
-func (f *fakeStatus) Revoke(idx int, uri string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.revoked = append(f.revoked, idx)
-	return nil
-}
-
-type rec struct {
-	jti string
-	idx int
-	at  time.Time
-}
-
-type fakeRecord struct {
-	mu   sync.Mutex
-	recs []rec
-}
-
-func (f *fakeRecord) CountSince(jti string, t time.Time) (int, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	n := 0
-	for _, r := range f.recs {
-		if r.jti == jti && !r.at.Before(t) {
-			n++
-		}
-	}
-	return n, nil
-}
-func (f *fakeRecord) Record(jti string, idx int, uri string, at time.Time) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.recs = append(f.recs, rec{jti, idx, at})
-	return nil
-}
-
-type fakeLog struct {
-	mu        sync.Mutex
-	digests   [][32]byte
-	fail      error
-	failAfter int
-}
-
-func (f *fakeLog) Append(d [32]byte) (int64, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.failAfter > 0 && len(f.digests) >= f.failAfter {
-		return 0, errors.New("log full")
-	}
-	if f.fail != nil {
-		return 0, f.fail
-	}
-	f.digests = append(f.digests, d)
-	return int64(len(f.digests) - 1), nil
-}
-
-func issuerFor(t *testing.T) (*Issuer, *fakeAttest, *fakeRecord, *fakeLog) {
+func issuerFor(t *testing.T) (*Issuer, *fakeAttest) {
 	p := testPair(t)
-	a, r, l := &fakeAttest{}, &fakeRecord{}, &fakeLog{}
+	a := &fakeAttest{}
 	return &Issuer{
 		Iss: issuer, Vct: vct, Signers: p.Signers(), Nonces: nonces(),
-		Attest: a, Status: &fakeStatus{}, Record: r, Log: l,
-		Now: func() time.Time { return now }, Skew: time.Minute,
-	}, a, r, l
+		Attest: a, Now: func() time.Time { return now }, Skew: time.Minute,
+	}, a
 }
 
 func source() Source {
@@ -127,25 +58,29 @@ func proofsFor(t *testing.T, is *Issuer, phones ...phone) []ProofWithAttestation
 }
 
 func TestIssueOnePerProof(t *testing.T) {
-	is, att, recs, log := issuerFor(t)
+	is, att := issuerFor(t)
 	creds, err := is.Issue(source(), proofsFor(t, is, ecPhone(), mlPhone(), ecPhone()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(creds) != 3 || len(log.digests) != 3 || len(recs.recs) != 3 || len(att.nonces) != 3 {
-		t.Fatalf("creds %d, logged %d, recorded %d, attested %d", len(creds), len(log.digests), len(recs.recs), len(att.nonces))
+	if len(creds) != 3 || len(att.nonces) != 3 {
+		t.Fatalf("creds %d, attested %d", len(creds), len(att.nonces))
 	}
 	p := testPair(t)
 	for _, c := range creds {
-		if _, err := sdjwt.Verify(c, jose.GeneralPolicy{Typ: TypCredential, Pair: p.Pinned(), Verify: []string{p.ES256.Kid, p.MLDSA.Kid}},
-			sdjwt.Expect{Iss: issuer, Vct: vct, Now: now, Skew: time.Minute, Status: true}); err != nil {
+		cr, err := sdjwt.Verify(c, jose.GeneralPolicy{Typ: TypCredential, Pair: p.Pinned(), Verify: []string{p.ES256.Kid, p.MLDSA.Kid}},
+			sdjwt.Expect{Iss: issuer, Vct: vct, Now: now, Skew: time.Minute})
+		if err != nil {
 			t.Fatalf("an issued credential does not verify: %v", err)
+		}
+		if _, ok := cr.Claims["status"]; ok {
+			t.Fatal("a credential carries a status claim (F5 decision 18: none)")
 		}
 	}
 }
 
 func TestIssueGuards(t *testing.T) {
-	is, _, _, _ := issuerFor(t)
+	is, _ := issuerFor(t)
 	if _, err := is.Issue(source(), proofsFor(t, is, ecPhone(), ecPhone(), ecPhone(), ecPhone())); !errors.Is(err, ErrTooManyProofs) {
 		t.Fatalf("four proofs: %v", err)
 	}
@@ -158,13 +93,16 @@ func TestIssueGuards(t *testing.T) {
 	}
 }
 
+// The daily cap is held in memory per instance (F5 decision 18).
 func TestIssueDailyCap(t *testing.T) {
-	is, _, recs, _ := issuerFor(t)
-	for i := 0; i < DailyCap-1; i++ {
-		recs.recs = append(recs.recs, rec{"proof-1", i, now.Add(-time.Hour)})
-	}
+	is, _ := issuerFor(t)
+	clock := now.Add(-25 * time.Hour)
+	is.Cap = &ratelimit.Limiter{Max: DailyCap, Window: 24 * time.Hour, Now: func() time.Time { return clock }}
 	// An old issuance, more than 24 h ago, does not count.
-	recs.recs = append(recs.recs, rec{"proof-1", 99, now.Add(-25 * time.Hour)})
+	is.Cap.AllowN("proof-1", 1)
+	clock = now.Add(-time.Hour)
+	is.Cap.AllowN("proof-1", DailyCap-1)
+	clock = now
 	if _, err := is.Issue(source(), proofsFor(t, is, ecPhone())); err != nil {
 		t.Fatalf("the 20th credential: %v", err)
 	}
@@ -178,39 +116,32 @@ func TestIssueDailyCap(t *testing.T) {
 		t.Fatalf("another source: %v", err)
 	}
 	// A request that would cross the cap is refused whole.
-	is2, _, recs2, log2 := issuerFor(t)
-	for i := 0; i < DailyCap-1; i++ {
-		recs2.recs = append(recs2.recs, rec{"proof-1", i, now})
+	is2, _ := issuerFor(t)
+	is2.capLimiter().AllowN("proof-1", DailyCap-1)
+	if creds, err := is2.Issue(source(), proofsFor(t, is2, ecPhone(), mlPhone())); !errors.Is(err, ErrCap) || creds != nil {
+		t.Fatalf("crossing the cap: %v", err)
 	}
-	if _, err := is2.Issue(source(), proofsFor(t, is2, ecPhone(), mlPhone())); !errors.Is(err, ErrCap) || len(log2.digests) != 0 {
-		t.Fatalf("crossing the cap: %v (logged %d)", err, len(log2.digests))
+	if ok, _ := is2.capLimiter().AllowN("proof-1", 1); !ok {
+		t.Fatal("a refused request used up the cap")
 	}
 }
 
 func TestIssueRefusalsIssueNothing(t *testing.T) {
-	is, att, recs, log := issuerFor(t)
+	is, att := issuerFor(t)
 	att.refuse = errors.New("not hardware")
-	if _, err := is.Issue(source(), proofsFor(t, is, ecPhone(), mlPhone())); err == nil {
+	if creds, err := is.Issue(source(), proofsFor(t, is, ecPhone(), mlPhone())); err == nil || creds != nil {
 		t.Fatal("a refused key attestation was accepted")
 	}
 	att.refuse = nil
 	ps := proofsFor(t, is, ecPhone(), mlPhone())
 	ps[1].Attestation = nil
-	if _, err := is.Issue(source(), ps); err == nil {
+	if creds, err := is.Issue(source(), ps); err == nil || creds != nil {
 		t.Fatal("a proof without attestation was accepted")
 	}
 	bad := proofsFor(t, is, ecPhone(), mlPhone())
 	bad[1].JWT = bad[0].JWT[:len(bad[0].JWT)-4] + "AAAA"
-	if _, err := is.Issue(source(), bad); err == nil {
+	if creds, err := is.Issue(source(), bad); err == nil || creds != nil {
 		t.Fatal("a bad proof was accepted")
-	}
-	if len(log.digests) != 0 || len(recs.recs) != 0 {
-		t.Fatal("something was issued from a refused request")
-	}
-	// The log refusing stops the credential being returned.
-	log.fail = errors.New("anchor down")
-	if creds, err := is.Issue(source(), proofsFor(t, is, ecPhone())); err == nil || creds != nil {
-		t.Fatal("a credential was returned without being logged")
 	}
 }
 
@@ -218,10 +149,8 @@ var attestMu sync.Mutex
 
 // Two parallel requests at 19 end at 20, never 21.
 func TestCapHoldsUnderConcurrency(t *testing.T) {
-	is, _, recs, _ := issuerFor(t)
-	for i := 0; i < DailyCap-1; i++ {
-		recs.recs = append(recs.recs, rec{"proof-1", i, now})
-	}
+	is, _ := issuerFor(t)
+	is.capLimiter().AllowN("proof-1", DailyCap-1)
 	a := proofsFor(t, is, ecPhone())
 	b := proofsFor(t, is, mlPhone())
 	var wg sync.WaitGroup
@@ -234,38 +163,18 @@ func TestCapHoldsUnderConcurrency(t *testing.T) {
 		}(i, ps)
 	}
 	wg.Wait()
-	n, _ := recs.CountSince("proof-1", now.Add(-time.Hour))
-	if n != DailyCap {
-		t.Fatalf("ended at %d, want %d", n, DailyCap)
-	}
 	if (errs[0] == nil) == (errs[1] == nil) {
 		t.Fatalf("want exactly one refusal, got %v and %v", errs[0], errs[1])
 	}
-}
-
-// A request failing after some indices were allocated revokes them.
-func TestUnreturnedIndicesAreRevoked(t *testing.T) {
-	is, _, _, log := issuerFor(t)
-	st := is.Status.(*fakeStatus)
-	log.failAfter = 1
-	if creds, err := is.Issue(source(), proofsFor(t, is, ecPhone(), mlPhone())); err == nil || creds != nil {
-		t.Fatal("a failed request returned credentials")
-	}
-	if len(st.revoked) != 2 {
-		t.Fatalf("%d indices revoked, want both allocated", len(st.revoked))
-	}
-	// A successful request revokes nothing.
-	is2, _, _, _ := issuerFor(t)
-	st2 := is2.Status.(*fakeStatus)
-	if _, err := is2.Issue(source(), proofsFor(t, is2, ecPhone())); err != nil || len(st2.revoked) != 0 {
-		t.Fatalf("a successful request: %v, revoked %d", err, len(st2.revoked))
+	if ok, _ := is.capLimiter().AllowN("proof-1", 1); ok {
+		t.Fatal("the cap was exceeded")
 	}
 }
 
 // The issuer takes the lifetime from the agreed table, the shortest of the
 // attributes carried, never from its caller.
 func TestIssueUsesAgreedLifetimes(t *testing.T) {
-	is, _, _, _ := issuerFor(t)
+	is, _ := issuerFor(t)
 	p := testPair(t)
 	expOf := func(src Source) (int64, error) {
 		creds, err := is.Issue(src, proofsFor(t, is, ecPhone()))
@@ -273,7 +182,7 @@ func TestIssueUsesAgreedLifetimes(t *testing.T) {
 			return 0, err
 		}
 		c, err := sdjwt.Verify(creds[0], jose.GeneralPolicy{Typ: TypCredential, Pair: p.Pinned(), Verify: []string{p.ES256.Kid, p.MLDSA.Kid}},
-			sdjwt.Expect{Iss: issuer, Vct: vct, Now: now, Skew: time.Minute, Status: true})
+			sdjwt.Expect{Iss: issuer, Vct: vct, Now: now, Skew: time.Minute})
 		if err != nil {
 			return 0, err
 		}

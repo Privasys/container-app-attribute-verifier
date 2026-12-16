@@ -11,9 +11,6 @@ import (
 	"testing"
 
 	vault "github.com/Privasys/enclave-vaults-client/go/vault"
-
-	"github.com/Privasys/container-app-attribute-verifier/internal/anchor"
-	"github.com/Privasys/container-app-attribute-verifier/internal/vaultstore"
 )
 
 const (
@@ -37,7 +34,7 @@ func tee(digest string) vault.Principal {
 func expect() Expect {
 	return Expect{Owner: testOwner(), AppIDHex: appID, ImageDigestHex: img,
 		Build: func(o vault.Principal, t vault.AttestationProfile) vault.KeyPolicy {
-			return vault.NewAnchorPolicy(o, t, true)
+			return vault.NewF5DerivePolicy(o, t, true)
 		}}
 }
 
@@ -120,7 +117,7 @@ func stored(t *testing.T, p vault.KeyPolicy) member {
 
 func TestCheckPolicy(t *testing.T) {
 	ctx := context.Background()
-	good := vault.NewAnchorPolicy(testOwner(), *tee(img).Tee, true)
+	good := vault.NewF5DerivePolicy(testOwner(), *tee(img).Tee, true)
 	ok := stored(t, good)
 	if err := CheckPolicy(ctx, []PolicyMember{ok, ok, ok}, "h", expect(), 2); err != nil {
 		t.Fatalf("exact policy: %v", err)
@@ -144,7 +141,7 @@ func TestCheckPolicy(t *testing.T) {
 	p := good
 	p.Principals.Owner = vault.Principal{Oidc: &vault.OidcPrincipal{Issuer: "https://privasys.id", Sub: "someone-else"}}
 	bad["another owner"] = p
-	p = vault.NewAnchorPolicy(testOwner(), *tee(img).Tee, false)
+	p = vault.NewF5DerivePolicy(testOwner(), *tee(img).Tee, false)
 	bad["no owner promote"] = p
 	p = good
 	p.Mutability = vault.Mutability{}
@@ -187,44 +184,6 @@ func TestCheckPolicy(t *testing.T) {
 	}
 }
 
-func TestMapErr(t *testing.T) {
-	for _, tc := range []struct {
-		in   error
-		want error
-	}{
-		{vault.ErrAnchorConflict, anchor.ErrConflict},
-		{vault.ErrAnchorUnsynced, anchor.ErrUnsynced},
-		{vault.ErrAnchorMismatch, anchor.ErrMismatch},
-	} {
-		// Through vaultstore's adapter, as the verifier sees it.
-		a, err := vaultstore.NewAnchor(quorumOf(mapErr(tc.in)), appID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, _, _, err := a.Load("status-ab"); !errors.Is(err, tc.want) {
-			t.Fatalf("%v: %v", tc.in, err)
-		}
-	}
-	// Too few members accepted a write: transient, retried, never mapped to
-	// a mismatch or a conflict.
-	e := mapErr(vault.ErrAnchorQuorum)
-	if errors.Is(e, vaultstore.ErrQuorumMismatch) || errors.Is(e, vaultstore.ErrQuorumConflict) || !errors.Is(e, vault.ErrAnchorQuorum) {
-		t.Fatalf("quorum error mapped to %v", e)
-	}
-}
-
-type errQuorum struct{ err error }
-
-func (q errQuorum) AnchorLoad(context.Context, string) (uint64, [32]byte, bool, error) {
-	return 0, [32]byte{}, false, q.err
-}
-func (q errQuorum) AnchorAdvance(context.Context, string, uint64, [32]byte, [32]byte) error {
-	return q.err
-}
-func quorumOf(err error) vaultstore.Quorum { return errQuorum{err} }
-
-// No vault build is on the compiled list yet, so no group is accepted, and
-// a malformed or missing value is refused before any connection.
 func TestPolicyFor(t *testing.T) {
 	for _, tc := range []struct{ mre, tok string }{
 		{strings.Repeat("ab", 32), "tok"},
@@ -261,8 +220,8 @@ func TestCheckExportable(t *testing.T) {
 	if err := CheckExportable(ctx, []KeyInfoReader{yes, yes, down}, "f5", true, 2); err != nil {
 		t.Fatalf("exportable F5 key: %v", err)
 	}
-	if err := CheckExportable(ctx, []KeyInfoReader{no, no, no}, "anchor", false, 2); err != nil {
-		t.Fatalf("non-exportable anchor: %v", err)
+	if err := CheckExportable(ctx, []KeyInfoReader{no, no, no}, "h", false, 2); err != nil {
+		t.Fatalf("agreeing members, flag false: %v", err)
 	}
 	if err := CheckExportable(ctx, []KeyInfoReader{yes, no, yes}, "f5", true, 2); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("one member disagrees: %v", err)
@@ -286,7 +245,7 @@ func TestCheckPolicyReleaseOnTwoRuntimes(t *testing.T) {
 	oldRT, newRT := tee(img), tee(img)
 	oldRT.Tee.Measurements = []vault.Measurement{{Tdx: &vault.TdxMeasurement{Mrtd: strings.Repeat("a", 96), Rtmr1: strings.Repeat("1", 96), Rtmr2: strings.Repeat("2", 96)}}}
 	newRT.Tee.Measurements = []vault.Measurement{{Tdx: &vault.TdxMeasurement{Mrtd: strings.Repeat("a", 96), Rtmr1: strings.Repeat("3", 96), Rtmr2: strings.Repeat("4", 96)}}}
-	p := vault.NewAnchorPolicy(testOwner(), *oldRT.Tee, true)
+	p := vault.NewF5DerivePolicy(testOwner(), *oldRT.Tee, true)
 	p.Principals.Tees = []vault.Principal{oldRT, newRT, tee(old)}
 	m := stored(t, p)
 	if err := CheckPolicy(ctx, []PolicyMember{m, m, m}, "h", expect(), 2); err != nil {

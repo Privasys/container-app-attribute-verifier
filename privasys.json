@@ -15,10 +15,6 @@
           "type": "object",
           "description": "The wallet-provider keys (privasys.id's) that sign Wallet Instance Attestations. Required on first configuration: every call that does work must carry a WIA bound to the device key that signs it."
         },
-        "revocation_jwks": {
-          "type": "object",
-          "description": "privasys.id's revocation key set (https://privasys.id/revocation/jwks), EC P-256. Only requests signed with it (typ privasys-revoke+jwt) may revoke status indices at POST /status/revoke; never the wallet-provider keys."
-        },
         "providers": {
           "type": "object",
           "description": "OIDC providers by name. For google, microsoft and linkedin give {audiences: [privasys.id's client ids]} and, for microsoft, optionally {vouching_tenants: [...]}: issuers, key sets and claim rules are built into the measured image. Any other provider is named oidc:<issuer> and fully defined {issuer, jwks_url, audiences, claims, email_rule}. A null value removes a provider."
@@ -61,9 +57,6 @@
         "type": "object",
         "properties": {
           "wallet_provider_jwks": {
-            "type": "object"
-          },
-          "revocation_jwks": {
             "type": "object"
           },
           "providers": {
@@ -226,7 +219,7 @@
       "role": "admin",
       "title": "Vault genesis approval",
       "endpoint": "/vault/genesis",
-      "description": "Owner only. GET returns the pending genesis statement when no vault member holds the verifier's keys (the F5 derivation key and its anchors); POST {token} hands over privasys.id's av_genesis approval of exactly that statement. Keys are created only after the approval verifies; otherwise issuance stays off.",
+      "description": "Owner only. GET returns the pending genesis statement when no vault member holds the verifier's key (the F5 derivation key); POST {token} hands over privasys.id's av_genesis approval of exactly that statement. Keys are created only after the approval verifies; otherwise issuance stays off.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -235,14 +228,5 @@
       },
       "x-privasys": {"auth": "owner"}
     }
-  ],
-  "surfaces": {
-    "public": [
-      {"method": "GET", "path": "/status/"},
-      {"method": "POST", "path": "/status/revoke"},
-      {"method": "GET", "path": "/receipts/checkpoint"},
-      {"method": "GET", "path": "/receipts/inclusion"},
-      {"method": "GET", "path": "/receipts/consistency"}
-    ]
-  }
+  ]
 }

@@ -4,6 +4,7 @@
 package server
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"sort"
@@ -12,7 +13,6 @@ import (
 	"github.com/Privasys/container-app-attribute-verifier/internal/jose"
 	"github.com/Privasys/container-app-attribute-verifier/internal/lifetime"
 	"github.com/Privasys/container-app-attribute-verifier/internal/proof"
-	"github.com/Privasys/container-app-attribute-verifier/internal/receipts"
 	"github.com/Privasys/container-app-attribute-verifier/internal/sources"
 )
 
@@ -62,8 +62,9 @@ func (s *Server) issueSource(w http.ResponseWriter, r *http.Request, res *source
 	}
 	if cardID != "" {
 		// The back office keeps the hash of every statement made about a
-		// check: here the issuer-signed part, as the receipt log hashes it.
-		d := receipts.Digest(g.Signatures[0].Protected + "." + g.Payload + "." + g.Signatures[0].Signature)
+		// check: here SHA-256 of the issuer-signed part (the first signature's
+		// compact form).
+		d := sha256.Sum256([]byte(g.Signatures[0].Protected + "." + g.Payload + "." + g.Signatures[0].Signature))
 		if err := s.cards.Statement(r.Context(), cardID, jose.B64(d[:])); err != nil {
 			writeError(w, 502, "the back office could not record the statement")
 			return

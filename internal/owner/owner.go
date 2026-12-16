@@ -1,9 +1,9 @@
 // Copyright (c) Privasys. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0. See LICENSE.
 
-// Package owner is the compiled owner of the verifier's vault keys (the
-// anchors and the F5 derivation key): the only principal who may promote a
-// new release onto them. It is compiled, not taken from the control plane,
+// Package owner is the compiled owner of the verifier's vault key (the F5
+// derivation key): the only principal who may promote a new release onto
+// it. It is compiled, not taken from the control plane,
 // so a control plane that wrote itself in as owner fails the start-up
 // policy check instead of gaining the power to promote an image of its
 // choosing. The production binary reads prod.json, a dev-keys binary

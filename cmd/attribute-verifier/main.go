@@ -9,8 +9,6 @@ package main
 
 import (
 	"context"
-	"encoding/hex"
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -21,7 +19,6 @@ import (
 
 	pebblebackend "github.com/Privasys/immutable-ledger/backend/pebble"
 
-	"github.com/Privasys/container-app-attribute-verifier/internal/anchor"
 	"github.com/Privasys/container-app-attribute-verifier/internal/archive"
 	"github.com/Privasys/container-app-attribute-verifier/internal/f5"
 	"github.com/Privasys/container-app-attribute-verifier/internal/keyattest"
@@ -72,7 +69,6 @@ func main() {
 	var (
 		pair        *keys.Pair
 		mac         keys.Mac
-		vaultAnchor anchor.Anchor
 		tokenSigner *keys.Signer
 	)
 	if release.CutOff {
@@ -81,7 +77,7 @@ func main() {
 		// container's own leaf, so it waits for the manager rather than
 		// exiting: the runtime does not restart a dead process.
 		vr := bootVault(dataDir, port, mgr)
-		mac, vaultAnchor = vr.Mac, vr.Anchor
+		mac = vr.Mac
 		pair, keyAtt = bootPair(mac, mgr)
 		f5.Retire(signer)
 		// Challenges and mail-code tokens are issued and checked only by
@@ -135,7 +131,7 @@ func main() {
 		google := &keyattest.GoogleStatus{Client: client}
 		go google.Run(ctx, time.Hour, alert)
 		wire = func(s *server.Server, issuer string) (*server.Issuance, error) {
-			return wireIssuance(s, dataDir, issuer, pair, mac, vaultAnchor, google, alert)
+			return wireIssuance(s, issuer, pair, mac, google)
 		}
 	}
 
@@ -197,24 +193,12 @@ func env(k, def string) string {
 	return def
 }
 
-// wireIssuance builds issuance after the cut-off and turns its routes on:
-// state on the volume (f5v/blobs), each piece checked against its vault
-// anchor. Without a configured issuer origin, the routes stay 503.
-func wireIssuance(srv *server.Server, dataDir, issuer string, pair *keys.Pair, mac keys.Mac, anch anchor.Anchor, google *keyattest.GoogleStatus, alert func(error)) (*server.Issuance, error) {
-	if anch == nil {
-		return nil, fmt.Errorf("no vault anchor")
-	}
-	blobs, err := anchor.DirBlobs(filepath.Join(dataDir, "f5v", "blobs"))
-	if err != nil {
-		return nil, fmt.Errorf("blobs: %w", err)
-	}
-	id, err := keys.Secret32(dataDir, "f5_instance_id")
-	if err != nil {
-		return nil, fmt.Errorf("instance id: %w", err)
-	}
+// wireIssuance builds issuance after the cut-off and turns its routes on.
+// The verifier keeps no state apart from its keys (F5 decision 18).
+// Without a configured issuer origin, the routes stay 503.
+func wireIssuance(srv *server.Server, issuer string, pair *keys.Pair, mac keys.Mac, google *keyattest.GoogleStatus) (*server.Issuance, error) {
 	return f5.Build(f5.Deps{
-		Issuer: issuer, Instance: hex.EncodeToString(id[:8]), Dev: keys.DevKeys, DataDir: dataDir,
-		Mac: mac, Pair: pair, Anchor: anch, Blobs: blobs,
-		WalletKeys: srv.WalletProviderKeys, Revoked: google, Alert: alert,
+		Issuer: issuer, Dev: keys.DevKeys, Mac: mac, Pair: pair,
+		WalletKeys: srv.WalletProviderKeys, Revoked: google,
 	})
 }

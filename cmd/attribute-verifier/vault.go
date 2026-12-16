@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
@@ -18,7 +17,6 @@ import (
 
 	"enclave-os-mini/clients/go/ratls"
 
-	"github.com/Privasys/container-app-attribute-verifier/internal/anchor"
 	"github.com/Privasys/container-app-attribute-verifier/internal/keys"
 	"github.com/Privasys/container-app-attribute-verifier/internal/platform"
 	"github.com/Privasys/container-app-attribute-verifier/internal/vaultbind"
@@ -27,17 +25,12 @@ import (
 // vaultRunTimeout bounds one attempt, an owner's genesis approval included.
 const vaultRunTimeout = 15 * time.Minute
 
-// bootVault brings the verifier's vault keys up before it serves: the F5
-// derivation key and the three anchors, created only on the owner's
-// approval of a genesis. Until they are up it serves only /health and the
+// bootVault brings the verifier's vault key up before it serves: the F5
+// derivation key, created only on the owner's approval of a genesis. Until
+// it is up it serves only /health and the
 // owner's /vault/genesis on port, and answers everything else 503. It
 // retries until it succeeds: the runtime does not restart a dead process.
 func bootVault(dataDir, port string, mgr *platform.Manager) *vaultbind.Ready {
-	id, err := keys.Secret32(dataDir, "f5_instance_id")
-	if err != nil {
-		log.Fatalf("instance id: %v", err)
-	}
-	inst := hex.EncodeToString(id[:8])
 	gate := vaultbind.NewGenesisGate()
 	boot := bootServer(port, gate)
 	defer func() {
@@ -57,7 +50,7 @@ func bootVault(dataDir, port string, mgr *platform.Manager) *vaultbind.Ready {
 	egress := ratls.NewEgressIdentity(strings.TrimRight(env("PRIVASYS_MANAGER_URL", "http://127.0.0.1:9443"), "/"), os.Getenv("PRIVASYS_CONTAINER_TOKEN"))
 	wait := 5 * time.Second
 	for {
-		ready, err := startVault(dataDir, mgr, egress, gate, inst)
+		ready, err := startVault(dataDir, mgr, egress, gate)
 		if err == nil {
 			log.Printf("attribute-verifier: vault keys up on %d of %d members", len(ready.Members.Clients), ready.Members.Size)
 			return ready
@@ -74,7 +67,7 @@ func bootVault(dataDir, port string, mgr *platform.Manager) *vaultbind.Ready {
 	}
 }
 
-func startVault(dataDir string, mgr *platform.Manager, egress *ratls.EgressIdentity, gate *vaultbind.GenesisGate, inst string) (*vaultbind.Ready, error) {
+func startVault(dataDir string, mgr *platform.Manager, egress *ratls.EgressIdentity, gate *vaultbind.GenesisGate) (*vaultbind.Ready, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), vaultRunTimeout)
 	defer cancel()
 	leafB64, _, _, err := mgr.AppIdentity(ctx)
@@ -88,11 +81,8 @@ func startVault(dataDir string, mgr *platform.Manager, egress *ratls.EgressIdent
 	if err := keys.CheckBuildApp(leaf); err != nil {
 		log.Fatalf("attribute-verifier: %v", err)
 	}
-	groups, err := anchor.DirBlobs(filepath.Join(dataDir, "f5v", "group"))
-	if err != nil {
-		return nil, err
-	}
-	raw, err := groups.Get(groupRecordName)
+	recordPath := filepath.Join(dataDir, "f5v", groupRecordFile)
+	raw, err := os.ReadFile(recordPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -107,7 +97,6 @@ func startVault(dataDir string, mgr *platform.Manager, egress *ratls.EgressIdent
 		Identity: mgr,
 		Connect:  egress.ConnectCompat,
 		Leaf:     leaf,
-		Anchors:  []string{"issuance-" + inst, "receipts-" + inst, "status-" + inst},
 		Genesis:  gate.Await,
 		Held:     held,
 		Record: func(r vaultbind.GroupRecord) error {
@@ -115,14 +104,38 @@ func startVault(dataDir string, mgr *platform.Manager, egress *ratls.EgressIdent
 			if err != nil {
 				return err
 			}
-			return groups.Put(groupRecordName, b)
+			return writeFileAtomic(recordPath, b)
 		},
 	}.Run(ctx)
 }
 
-// groupRecordName is the volume record of the group that held the keys at
+// groupRecordFile is the volume record of the group that held the key at
 // the last good start: where a carry after a vault roll looks.
-const groupRecordName = "active"
+const groupRecordFile = "vault-group.json"
+
+// writeFileAtomic writes path through a synced temporary file and a rename.
+func writeFileAtomic(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
 
 // bootServer answers while the vault keys come up: /health, so the runtime
 // keeps the container, and /vault/genesis for the owner's approval (the

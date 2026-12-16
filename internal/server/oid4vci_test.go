@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -35,50 +34,6 @@ func (okAttest) Check(k oid4vci.HolderKey, nonce string, att json.RawMessage) er
 	}
 	return nil
 }
-
-type memStatus struct {
-	mu   sync.Mutex
-	next int
-}
-
-func (m *memStatus) Allocate() (int, string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.next++
-	return m.next, "https://av.test/status/1", nil
-}
-func (m *memStatus) Revoke(int, string) error { return nil }
-
-type memRecord struct {
-	mu sync.Mutex
-	at map[string][]time.Time
-}
-
-func (m *memRecord) CountSince(jti string, t time.Time) (int, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	n := 0
-	for _, a := range m.at[jti] {
-		if !a.Before(t) {
-			n++
-		}
-	}
-	return n, nil
-}
-
-func (m *memRecord) Record(jti string, idx int, uri string, at time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.at == nil {
-		m.at = map[string][]time.Time{}
-	}
-	m.at[jti] = append(m.at[jti], at)
-	return nil
-}
-
-type memLog struct{ n int64 }
-
-func (l *memLog) Append([32]byte) (int64, error) { l.n++; return l.n - 1, nil }
 
 func testPair(t *testing.T) *keys.Pair {
 	k := bytes.Repeat([]byte{0x0b}, 32)
@@ -104,8 +59,8 @@ func withIssuance(t *testing.T, h *harness) *keys.Pair {
 		Pair: p.Pinned(),
 		Issuer: &oid4vci.Issuer{
 			Iss: "https://av.test", Vct: "https://vct.privasys.org/verified-attributes/v1",
-			Signers: p.Signers(), Nonces: n, Attest: okAttest{}, Status: &memStatus{},
-			Record: &memRecord{}, Log: &memLog{}, Now: time.Now, Skew: time.Minute,
+			Signers: p.Signers(), Nonces: n, Attest: okAttest{},
+			Now: time.Now, Skew: time.Minute,
 		},
 	}
 	return p
@@ -203,7 +158,7 @@ func TestCredentialIssuedPerProofInOrder(t *testing.T) {
 	for i, c := range creds {
 		raw, _ := json.Marshal(c.(map[string]any)["credential"])
 		v, err := sdjwt.Verify(raw, jose.GeneralPolicy{Typ: oid4vci.TypCredential, Pair: p.Pinned(), Verify: []string{p.ES256.Kid, p.MLDSA.Kid}},
-			sdjwt.Expect{Iss: "https://av.test", Vct: "https://vct.privasys.org/verified-attributes/v1", Now: time.Now(), Skew: time.Minute, Status: true})
+			sdjwt.Expect{Iss: "https://av.test", Vct: "https://vct.privasys.org/verified-attributes/v1", Now: time.Now(), Skew: time.Minute})
 		if err != nil {
 			t.Fatalf("credential %d: %v", i, err)
 		}
@@ -310,7 +265,7 @@ func TestCredentialDailyCap(t *testing.T) {
 
 // A credential request is one-shot: a replay is refused even though it
 // could only ever issue to the original keys, since it would spend the
-// victim's cap and status indices. A request that failed issued nothing,
+// victim's cap. A request that failed issued nothing,
 // so its statement is released and an honest retry passes.
 func TestCredentialRequestIsOneShot(t *testing.T) {
 	h := newHarness(t)

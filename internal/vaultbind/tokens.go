@@ -74,9 +74,9 @@ func FetchAttestationToken(ctx context.Context, client *http.Client, baseURL str
 // attTokens is the attestation-server bearer for the verifier's vault
 // connections. The start-up grant's token lives about an hour, while the
 // connections last for the verifier's life and are redialled (their quotes
-// verified again) whenever they drop: dev 2026-12-15, the first anchor
-// advance, 12 hours after start, found every member's redial refused by the
-// attestation server. It fetches a new token shortly before the current one
+// verified again) whenever they drop: dev 2026-12-15, a vault call 12 hours
+// after start found every member's redial refused by the attestation
+// server. It fetches a new token shortly before the current one
 // expires, keeps a still-valid one when the fetch fails, and never gives an
 // expired one.
 type attTokens struct {

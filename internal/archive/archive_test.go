@@ -75,7 +75,7 @@ func TestArchiveSealsWithThePair(t *testing.T) {
 	if _, err := envelope.Open(verPin, &forged); err == nil {
 		t.Fatal("a record with its tree rewritten opened as a version entry")
 	}
-	otherPin, _ := envelope.NewPin("privasys-verifier-ledger-root-sig-v1", TreeRecord, p.EnvelopeKeys()...)
+	otherPin, _ := envelope.NewPin("privasys-other-label-v1", TreeRecord, p.EnvelopeKeys()...)
 	if _, err := envelope.Open(otherPin, env); err == nil {
 		t.Fatal("a record opened under another label")
 	}
