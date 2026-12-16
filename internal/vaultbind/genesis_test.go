@@ -37,7 +37,7 @@ func vectorStatement() GenesisStatement {
 	app := "304e0fe6-2f80-473a-a8c7-68916de8db65"
 	return GenesisStatement{
 		AppID: app, ConstellationID: "c-test", Exp: 1797300600,
-		Handles:     []string{"apps.privasys.org/" + strings.ReplaceAll(app, "-", "") + "/anchors/issuance-0011223344556677", "apps.privasys.org/" + strings.ReplaceAll(app, "-", "") + "/f5/derive"},
+		Handles:     []string{"apps.privasys.org/" + strings.ReplaceAll(app, "-", "") + "/f5/derive"},
 		ImageDigest: strings.Repeat("5a", 32),
 		Members: []GenesisMember{
 			{MemberID: strings.Repeat("11", 32), Endpoint: "198.51.100.1:54330"},
@@ -55,7 +55,7 @@ func TestGenesisVector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"app_id":"304e0fe6-2f80-473a-a8c7-68916de8db65","constellation_id":"c-test","exp":1797300600,"handles":["apps.privasys.org/304e0fe62f80473aa8c768916de8db65/anchors/issuance-0011223344556677","apps.privasys.org/304e0fe62f80473aa8c768916de8db65/f5/derive"],"image_digest":"` + strings.Repeat("5a", 32) + `","members":[{"endpoint":"198.51.100.1:54330","member_id":"` + strings.Repeat("11", 32) + `"},{"endpoint":"198.51.100.2:54330","member_id":"` + strings.Repeat("22", 32) + `"},{"endpoint":"198.51.100.3:54330","member_id":"` + strings.Repeat("33", 32) + `"}],"mrenclave":"` + strings.Repeat("6b", 32) + `","n":3,"nonce":"c3RhdGVtZW50LW5vbmNlLWZvci10aGUtZ2VuZXNpcy0"}`
+	want := `{"app_id":"304e0fe6-2f80-473a-a8c7-68916de8db65","constellation_id":"c-test","exp":1797300600,"handles":["apps.privasys.org/304e0fe62f80473aa8c768916de8db65/f5/derive"],"image_digest":"` + strings.Repeat("5a", 32) + `","members":[{"endpoint":"198.51.100.1:54330","member_id":"` + strings.Repeat("11", 32) + `"},{"endpoint":"198.51.100.2:54330","member_id":"` + strings.Repeat("22", 32) + `"},{"endpoint":"198.51.100.3:54330","member_id":"` + strings.Repeat("33", 32) + `"}],"mrenclave":"` + strings.Repeat("6b", 32) + `","n":3,"nonce":"c3RhdGVtZW50LW5vbmNlLWZvci10aGUtZ2VuZXNpcy0"}`
 	if string(c) != want {
 		t.Fatalf("JCS\n%s\nwant\n%s", c, want)
 	}
@@ -63,7 +63,7 @@ func TestGenesisVector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if target != "7655a2f32c59fa4cec264f36e481695eaf2d883dcc7a139e47d28daf9d4070b3" {
+	if target != "f25664d42c1600c63e306badc04eba6ffafe25c003068dbfb62ccdd456662065" {
 		t.Fatalf("target %s", target)
 	}
 	text, err := bindingText(s, "owner-sub-example", "AAECAwQFBgcICQoLDA0ODw", 1797300300)
@@ -71,7 +71,7 @@ func TestGenesisVector(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256([]byte(text))
-	if got := jose.B64(sum[:]); got != "JV3fqds8xWNTOWqBkzpImMSzhsRw7aAMu61dQhZrI7o" {
+	if got := jose.B64(sum[:]); got != "OxyKWTrZKIQnMsjXW6_s7c893QxGEGa-spJItkPt3iI" {
 		t.Fatalf("vault_op %s", got)
 	}
 }
@@ -81,15 +81,16 @@ func TestGenesisCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, mut := range map[string]func(*GenesisStatement){
-		"app id hex":      func(s *GenesisStatement) { s.AppID = strings.ReplaceAll(s.AppID, "-", "") },
-		"upper digest":    func(s *GenesisStatement) { s.ImageDigest = strings.ToUpper(s.ImageDigest) },
-		"prefixed digest": func(s *GenesisStatement) { s.ImageDigest = "sha256:" + s.ImageDigest },
-		"short nonce":     func(s *GenesisStatement) { s.Nonce = "abc" },
-		"n":               func(s *GenesisStatement) { s.N = 4 },
-		"unsorted":        func(s *GenesisStatement) { s.Members[0], s.Members[1] = s.Members[1], s.Members[0] },
-		"repeat":          func(s *GenesisStatement) { s.Members[1] = s.Members[0] },
-		"handles":         func(s *GenesisStatement) { s.Handles[0], s.Handles[1] = s.Handles[1], s.Handles[0] },
-		"no exp":          func(s *GenesisStatement) { s.Exp = 0 },
+		"app id hex":       func(s *GenesisStatement) { s.AppID = strings.ReplaceAll(s.AppID, "-", "") },
+		"upper digest":     func(s *GenesisStatement) { s.ImageDigest = strings.ToUpper(s.ImageDigest) },
+		"prefixed digest":  func(s *GenesisStatement) { s.ImageDigest = "sha256:" + s.ImageDigest },
+		"short nonce":      func(s *GenesisStatement) { s.Nonce = "abc" },
+		"n":                func(s *GenesisStatement) { s.N = 4 },
+		"unsorted":         func(s *GenesisStatement) { s.Members[0], s.Members[1] = s.Members[1], s.Members[0] },
+		"repeat":           func(s *GenesisStatement) { s.Members[1] = s.Members[0] },
+		"unsorted handles": func(s *GenesisStatement) { s.Handles = []string{"zz", s.Handles[0]} },
+		"no handles":       func(s *GenesisStatement) { s.Handles = nil },
+		"no exp":           func(s *GenesisStatement) { s.Exp = 0 },
 	} {
 		s := vectorStatement()
 		mut(&s)
