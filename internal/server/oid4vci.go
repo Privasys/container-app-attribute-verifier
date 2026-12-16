@@ -18,6 +18,7 @@ import (
 	"github.com/Privasys/container-app-attribute-verifier/internal/lifetime"
 	"github.com/Privasys/container-app-attribute-verifier/internal/oid4vci"
 	"github.com/Privasys/container-app-attribute-verifier/internal/proof"
+	"github.com/Privasys/container-app-attribute-verifier/internal/sources"
 )
 
 // Issuance wires the OpenID4VCI endpoints (F5 section 3). Until it is set
@@ -144,7 +145,22 @@ func (s *Server) oidCredential(rw http.ResponseWriter, r *http.Request, is *Issu
 	for i, p := range req.Proofs.JWT {
 		proofs[i] = oid4vci.ProofWithAttestation{JWT: p, Attestation: req.KeyAttestations[i]}
 	}
-	creds, err := is.Issuer.Issue(oid4vci.Source{JTI: src.JTI, Attributes: attrs, NotAfter: src.Exp}, proofs)
+	// The daily cap counts per source check. For an ID document the check
+	// is the identity verifier's receipt, not this proof: one receipt can
+	// be brought to /attest many times, each time for a new source proof,
+	// so its credentials are counted under the receipt's jti, carried in
+	// the evidence (signed by this verifier, and required here).
+	capKey := src.JTI
+	if src.Source == sources.IVRSource {
+		jti := sources.EvidenceIVRJTI(src.Evidence)
+		if jti == "" {
+			oidError(w, 400, "invalid_request", "source proof: an identity-document proof must disclose its evidence")
+			return
+		}
+		capKey = "ivr:" + jti
+	}
+	creds, err := is.Issuer.Issue(oid4vci.Source{JTI: capKey, Attributes: attrs, NotAfter: src.Exp,
+		DocExpiry: sources.EvidenceDocExpiry(src.Evidence)}, proofs)
 	if err != nil {
 		writeOIDErr(w, err)
 		return

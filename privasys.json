@@ -88,7 +88,7 @@
       "name": "attest",
       "title": "Check raw material and sign proofs",
       "endpoint": "/attest",
-      "description": "Wallet only. Checks one piece of raw material against the verifier's trust anchors and returns {proofs: [{attr, value, method, source, label, proof}]}. Kinds: oidc_id_token {provider, id_token, reattest?}; github {access_token}; mail_code {email, code, mail_token}; card_check {check_id, line1, postal_code, country}; proof {proof} (rebind a proof to the calling device). The holder key and the device key both sign canonical JSON {op: \"attest\", kind, material: base64url(SHA-256(canonical material)), challenge}; a WIA bound to the device key is required.",
+      "description": "Wallet only. Checks one piece of raw material against the verifier's trust anchors and returns {proofs: [{attr, value, method, source, label, proof}]}. Kinds: oidc_id_token {provider, id_token, reattest?}; github {access_token}; mail_code {email, code, mail_token}; card_check {check_id, line1, postal_code, country}; ivr {ivr, fields: {name: {value, salt}}, include_picture} (an identity verifier's receipt, from the F5 release on); proof {proof} (rebind a proof to the calling device). The holder key and the device key both sign canonical JSON {op: \"attest\", kind, material: base64url(SHA-256(canonical material)), challenge}; a WIA bound to the device key is required.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -107,6 +107,7 @@
               "github",
               "mail_code",
               "card_check",
+              "ivr",
               "proof"
             ]
           },

@@ -31,11 +31,19 @@ func (s *Server) issueSource(w http.ResponseWriter, r *http.Request, res *source
 	if rebound != nil {
 		sp.Source, sp.Evidence, sp.MaterialAt = rebound.Source, rebound.Evidence, rebound.MaterialAt
 		sp.ReboundFrom, sp.NotAfter = rebound.JTI, rebound.Exp
+		// A document's expiry travels in the evidence; an identity-document
+		// proof rebinds only with its receipt jti, which keys its daily cap.
+		sp.DocExpiry = sources.EvidenceDocExpiry(rebound.Evidence)
+		if rebound.Source == sources.IVRSource && sources.EvidenceIVRJTI(rebound.Evidence) == "" {
+			writeError(w, 422, "an identity-document proof rebinds only with its evidence disclosed")
+			return
+		}
 		for n, a := range rebound.Attributes {
 			sp.Attributes[n] = a
 		}
 	} else {
 		sp.Source, sp.Evidence, sp.MaterialAt = res.Source, res.Evidence, res.MaterialAt
+		sp.DocExpiry, sp.NotAfter = res.DocExpiry, res.NotAfter
 		for _, v := range res.Values {
 			method := res.Method
 			if v.Method != "" {

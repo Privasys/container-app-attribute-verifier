@@ -74,6 +74,9 @@ type Options struct {
 	NoBackgroundRefresh bool
 	// Issuance, once set, enables the OpenID4VCI endpoints.
 	Issuance *Issuance
+	// IVKeys finds identity verifiers' attested receipt keys (kind "ivr",
+	// after the cut-off). Nil: receipts are refused.
+	IVKeys sources.IVRKeys
 	// WireIssuance builds issuance once the attested configuration names the
 	// issuer (after the cut-off): at start-up from the persisted
 	// configuration, or at the configure call that sets it.
@@ -608,6 +611,19 @@ func (s *Server) attest(w http.ResponseWriter, r *http.Request) {
 		s.mu.RUnlock()
 		res, checkErr = cards.Check(ctx, m, checked.Commitment)
 		cardID = m.CheckID
+	case "ivr":
+		// An identity verifier's receipt and the fields opened against it.
+		// Nothing here is logged: no value, no salt, no receipt.
+		if s.o.Pair == nil {
+			writeError(w, 400, "kind \"ivr\" is accepted from the F5 release on")
+			return
+		}
+		m, err := sources.ParseIVRMaterial(req.Material)
+		if err != nil {
+			writeError(w, 400, "material: "+err.Error())
+			return
+		}
+		res, checkErr = sources.CheckIVR(ctx, s.o.IVKeys, m, checked.DeviceSEC1, checked.Commitment, s.o.Now())
 	case "proof":
 		if s.o.Pair != nil {
 			var m struct {
@@ -649,7 +665,7 @@ func (s *Server) attest(w http.ResponseWriter, r *http.Request) {
 			checkErr = errors.New("the proof belongs to another holder")
 		}
 	default:
-		writeError(w, 400, fmt.Sprintf("kind %q is not one of oidc_id_token, github, mail_code, card_check, proof", req.Kind))
+		writeError(w, 400, fmt.Sprintf("kind %q is not one of oidc_id_token, github, mail_code, card_check, ivr, proof", req.Kind))
 		return
 	}
 	if checkErr != nil {

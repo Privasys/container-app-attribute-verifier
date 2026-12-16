@@ -21,11 +21,14 @@ import (
 
 	"github.com/Privasys/container-app-attribute-verifier/internal/archive"
 	"github.com/Privasys/container-app-attribute-verifier/internal/f5"
+	"github.com/Privasys/container-app-attribute-verifier/internal/ivkey"
+	"github.com/Privasys/container-app-attribute-verifier/internal/ivpins"
 	"github.com/Privasys/container-app-attribute-verifier/internal/keyattest"
 	"github.com/Privasys/container-app-attribute-verifier/internal/keys"
 	"github.com/Privasys/container-app-attribute-verifier/internal/platform"
 	"github.com/Privasys/container-app-attribute-verifier/internal/release"
 	"github.com/Privasys/container-app-attribute-verifier/internal/server"
+	"github.com/Privasys/container-app-attribute-verifier/internal/sources"
 )
 
 var version = "dev"
@@ -70,6 +73,7 @@ func main() {
 		pair        *keys.Pair
 		mac         keys.Mac
 		tokenSigner *keys.Signer
+		ivKeys      sources.IVRKeys
 	)
 	if release.CutOff {
 		// After the cut-off the derived pair owns 5.4.3 and 5.4.4; the old
@@ -86,6 +90,12 @@ func main() {
 		if tokenSigner, err = keys.LoadSigner(filepath.Join(dataDir, "token_key")); err != nil {
 			log.Fatalf("token key: %v", err)
 		}
+		// Identity verifiers' receipt keys: dialled over RA-TLS through the
+		// manager's egress, only those on the compiled list, their quotes
+		// confirmed with the vault connections' attestation-server bearer.
+		ivKeys = &ivkey.Source{Pins: ivpins.Accepted(), Now: time.Now,
+			Dial: ivkey.RATLS{Connect: newEgress().ConnectCompat, Tokens: vr.Tokens}}
+		log.Printf("attribute-verifier: %d identity verifier(s) pinned (%s)", len(ivpins.Accepted()), ivpins.List)
 	}
 
 	backend, err := pebblebackend.Open(filepath.Join(dataDir, "key-ledger"), nil)
@@ -141,7 +151,7 @@ func main() {
 		WireIssuance: wire,
 		DataDir:      dataDir, Measurement: measurement, Issuer: os.Getenv("ATTRIBUTE_VERIFIER_ISSUER"),
 		Signer: signer, TokenSigner: tokenSigner, Pair: pair, Archive: arch, Manager: mgr, KeyAttestation: keyAtt, MailKey: mailKey, Client: client,
-		Manifest: manifest, Now: time.Now,
+		Manifest: manifest, Now: time.Now, IVKeys: ivKeys,
 		// Enforced in the measured image. There is deliberately no owner
 		// environment channel on the platform, so a deployed verifier
 		// cannot be quietly opened to non-wallet callers.

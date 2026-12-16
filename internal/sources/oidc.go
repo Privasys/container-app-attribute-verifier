@@ -109,6 +109,10 @@ type Result struct {
 	MaterialAt time.Time
 	Evidence   map[string]any
 	Label      map[string]any
+	// DocExpiry is the ID document's own expiry, for document attributes.
+	DocExpiry time.Time
+	// NotAfter, if set, caps the proof's expiry: the material's own exp.
+	NotAfter time.Time
 }
 
 // Keys is the part of the archive OIDC needs.
