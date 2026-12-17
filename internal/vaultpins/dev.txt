@@ -6,3 +6,4 @@
 # AV release that lists its build here.
 vault-v0.64.0 48546a66347a93041b0c792005deb2ed7a84eeb41adad3fa785f8a90b06ea007
 vault-v0.65.0 f3898bf15ae393e47a333b9a9b2b1d086c3d0c3d5eead71447fc3b3b5d4cbf07
+vault-v0.66.0 d283c60f16a1353abd11f4800ca57db2f77f9a311d1dd5e0e687da9ad7ddc3aa
