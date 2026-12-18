@@ -122,9 +122,22 @@ func TestCheckPolicy(t *testing.T) {
 	if err := CheckPolicy(ctx, []PolicyMember{ok, ok, ok}, "h", expect(), 2); err != nil {
 		t.Fatalf("exact policy: %v", err)
 	}
+	// The digest returned is the stored policy's, once for agreeing members.
+	digests, err := CheckPolicyDigests(ctx, []PolicyMember{ok, ok, ok}, "h", expect(), 2)
+	if err != nil {
+		t.Fatalf("digests: %v", err)
+	}
+	goodJSON, _ := json.Marshal(good)
+	if want, _ := vault.PolicyDigestJSON(goodJSON); len(digests) != 1 || digests[0] != want {
+		t.Fatalf("digests = %v, want [%s]", digests, want)
+	}
 	// An older release awaiting retire may stay beside this one.
 	two := good
 	two.Principals.Tees = []vault.Principal{tee(old), tee(img)}
+	// Members mid-roll hold different TEE sets: each digest is reported.
+	if digests, err := CheckPolicyDigests(ctx, []PolicyMember{ok, stored(t, two)}, "h", expect(), 2); err != nil || len(digests) != 2 {
+		t.Fatalf("mid-roll digests = %v, %v; want two", digests, err)
+	}
 	if err := CheckPolicy(ctx, []PolicyMember{stored(t, two), stored(t, two)}, "h", expect(), 2); err != nil {
 		t.Fatalf("with an older release: %v", err)
 	}

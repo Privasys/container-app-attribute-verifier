@@ -81,6 +81,16 @@ type Options struct {
 	// issuer (after the cut-off): at start-up from the persisted
 	// configuration, or at the configure call that sets it.
 	WireIssuance func(s *Server, issuer string) (*Issuance, error)
+	// VaultKey is the F5 key's handle and the digests of the policies its
+	// vault members store, checked at start-up (after the cut-off), shown
+	// on /status so the owner can compare them after the first start.
+	VaultKey *VaultKeyStatus
+}
+
+// VaultKeyStatus is the F5 key as /status shows it.
+type VaultKeyStatus struct {
+	Handle        string   `json:"handle"`
+	PolicyDigests []string `json:"policy_digests"`
 }
 
 // Server is the verifier.
@@ -408,6 +418,9 @@ func (s *Server) statusBody(out map[string]any) map[string]any {
 	out["card_check"] = s.cards != nil
 	out["github_app"] = s.cfg != nil && s.cfg.GitHub != nil
 	out["require_wia"] = s.o.RequireWIA
+	if s.o.VaultKey != nil {
+		out["vault_key"] = s.o.VaultKey
+	}
 	if root, err := s.o.Archive.CurrentRoot(); err == nil {
 		out["ledger"] = root
 	}

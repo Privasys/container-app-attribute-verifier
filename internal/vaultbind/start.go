@@ -153,6 +153,11 @@ type Ready struct {
 	// Tokens is the refreshed attestation-server bearer the vault
 	// connections use, for the verifier's other RA-TLS dials.
 	Tokens ratls.TokenSource
+	// Handle and PolicyDigests are the F5 key and the digests of the
+	// policies its agreeing members store, checked at this start: shown on
+	// /status so the owner can compare them after the first start.
+	Handle        string
+	PolicyDigests []string
 }
 
 // R is how many members of a group of n must agree (a majority).
@@ -246,7 +251,8 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 		}
 	}
 	f5Expect := Expect{Owner: owner.Principal(), AppIDHex: self.AppIDHex, ImageDigestHex: self.ImageDigestHex, Build: newF5Policy}
-	if err := CheckPolicy(ctx, m.PolicyMembers(), f5g.Handle, f5Expect, need); err != nil {
+	digests, err := CheckPolicyDigests(ctx, m.PolicyMembers(), f5g.Handle, f5Expect, need)
+	if err != nil {
 		return nil, err
 	}
 	if err := CheckExportable(ctx, m.KeyInfoMembers(), f5g.Handle, vault.F5DeriveExportable, need); err != nil {
@@ -265,7 +271,8 @@ func (s Start) Run(ctx context.Context) (*Ready, error) {
 		log.Printf("vaultbind: keys carried from group %s to group %s: F5 key; the old group may be retired", s.Held.ID, f5g.Constellation.ID)
 	}
 	ok = true
-	return &Ready{Mac: mac, Members: m, Tokens: f5g.Tokens}, nil
+	log.Printf("vaultbind: policy of %s checked on %d+ members, digest(s) %s", f5g.Handle, need, strings.Join(digests, ", "))
+	return &Ready{Mac: mac, Members: m, Tokens: f5g.Tokens, Handle: f5g.Handle, PolicyDigests: digests}, nil
 }
 
 // carry brings the verifier's key from the group Held names onto the

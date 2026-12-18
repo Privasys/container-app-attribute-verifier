@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -262,10 +263,20 @@ func (e Expect) checkTees(tees []vault.Principal) error {
 // cannot hide a difference. Any member holding something else is a failure,
 // whatever the others say.
 func CheckPolicy(ctx context.Context, members []PolicyMember, handle string, e Expect, need int) error {
+	_, err := CheckPolicyDigests(ctx, members, handle, e, need)
+	return err
+}
+
+// CheckPolicyDigests is CheckPolicy, also returning the policy digests the
+// agreeing members store (distinct, sorted), so the owner can compare them
+// with what was approved after a start. Members may differ only in their
+// TEE principals, during a roll.
+func CheckPolicyDigests(ctx context.Context, members []PolicyMember, handle string, e Expect, need int) ([]string, error) {
 	if e.Build == nil || need < 1 || e.AppIDHex == "" || e.ImageDigestHex == "" {
-		return errors.New("vaultbind: no expected policy")
+		return nil, errors.New("vaultbind: no expected policy")
 	}
 	agree := 0
+	seen := map[string]bool{}
 	var errs []error
 	for i, m := range members {
 		raw, _, err := m.GetPolicyRaw(ctx, handle)
@@ -279,10 +290,10 @@ func CheckPolicy(ctx context.Context, members []PolicyMember, handle string, e E
 		log.Printf("vaultbind: stored policy of %s on member %d: %s", handle, i, raw)
 		var stored vault.KeyPolicy
 		if err := json.Unmarshal(raw, &stored); err != nil {
-			return fmt.Errorf("%w: %s on member %d: %v", ErrPolicy, handle, i, err)
+			return nil, fmt.Errorf("%w: %s on member %d: %v", ErrPolicy, handle, i, err)
 		}
 		if err := e.checkTees(stored.Principals.Tees); err != nil {
-			return fmt.Errorf("%w: %s on member %d: %v", ErrPolicy, handle, i, err)
+			return nil, fmt.Errorf("%w: %s on member %d: %v", ErrPolicy, handle, i, err)
 		}
 		want := e.Build(e.Owner, *stored.Principals.Tees[0].Tee)
 		want.Principals.Tees = stored.Principals.Tees
@@ -295,7 +306,7 @@ func CheckPolicy(ctx context.Context, members []PolicyMember, handle string, e E
 		}
 		wantJSON, err := json.Marshal(want)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		// The vault's pd digests the policy as sent, which leaves fields out
 		// at their defaults; GetPolicy writes every field. Compare the stored
@@ -307,21 +318,28 @@ func CheckPolicy(ctx context.Context, members []PolicyMember, handle string, e E
 		}
 		wantDigest, err := vault.PolicyDigestJSON(canon)
 		if err != nil {
-			return fmt.Errorf("%w: %s on member %d: canonical form: %v", ErrPolicy, handle, i, err)
+			return nil, fmt.Errorf("%w: %s on member %d: canonical form: %v", ErrPolicy, handle, i, err)
 		}
 		got, err := vault.PolicyDigestJSON(raw)
 		if err != nil {
-			return fmt.Errorf("%w: %s on member %d: %v", ErrPolicy, handle, i, err)
+			return nil, fmt.Errorf("%w: %s on member %d: %v", ErrPolicy, handle, i, err)
 		}
 		if got != wantDigest {
-			return fmt.Errorf("%w: %s on member %d", ErrPolicy, handle, i)
+			return nil, fmt.Errorf("%w: %s on member %d", ErrPolicy, handle, i)
 		}
+		log.Printf("vaultbind: policy digest of %s on member %d: %s", handle, i, got)
+		seen[got] = true
 		agree++
 	}
 	if agree < need {
-		return fmt.Errorf("vaultbind: %d of %d needed members confirmed the policy of %s: %w", agree, need, handle, errors.Join(errs...))
+		return nil, fmt.Errorf("vaultbind: %d of %d needed members confirmed the policy of %s: %w", agree, need, handle, errors.Join(errs...))
 	}
-	return nil
+	digests := make([]string, 0, len(seen))
+	for d := range seen {
+		digests = append(digests, d)
+	}
+	sort.Strings(digests)
+	return digests, nil
 }
 
 // PolicyMembers adapts the verified members for CheckPolicy.
