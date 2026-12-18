@@ -38,7 +38,7 @@ func main() {
 	if port == "" {
 		log.Fatal("PORT environment variable is required")
 	}
-	dataDir := env("ATTRIBUTE_VERIFIER_DATA_DIR", "/data")
+	dataDir := dataDirFor(os.Getenv, keys.DevKeys)
 	// The image digest the platform attests at OID 3.2, injected by the
 	// launcher: stamped into every proof so a reader can tell which audited
 	// build made it.
@@ -78,6 +78,7 @@ func main() {
 		mac         keys.Mac
 		tokenSigner *keys.Signer
 		ivKeys      sources.IVRKeys
+		vaultKey    *server.VaultKeyStatus
 	)
 	if release.CutOff {
 		// After the cut-off the derived pair owns 5.4.3 and 5.4.4; the old
@@ -86,6 +87,7 @@ func main() {
 		// exiting: the runtime does not restart a dead process.
 		vr := bootVault(dataDir, port, mgr)
 		mac = vr.Mac
+		vaultKey = &server.VaultKeyStatus{Handle: vr.Handle, PolicyDigests: vr.PolicyDigests}
 		pair, keyAtt = bootPair(mac, mgr)
 		f5.Retire(signer)
 		// Challenges and mail-code tokens are issued and checked only by
@@ -167,7 +169,7 @@ func main() {
 		WireIssuance: wire,
 		DataDir:      dataDir, Measurement: measurement, Issuer: os.Getenv("ATTRIBUTE_VERIFIER_ISSUER"),
 		Signer: signer, TokenSigner: tokenSigner, Pair: pair, Archive: arch, Manager: mgr, KeyAttestation: keyAtt, MailKey: mailKey, Client: client,
-		Manifest: manifest, Now: time.Now, IVKeys: ivKeys,
+		Manifest: manifest, Now: time.Now, IVKeys: ivKeys, VaultKey: vaultKey,
 		// Enforced in the measured image. There is deliberately no owner
 		// environment channel on the platform, so a deployed verifier
 		// cannot be quietly opened to non-wallet callers.
