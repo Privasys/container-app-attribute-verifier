@@ -28,7 +28,44 @@ func tee(digest string) vault.Principal {
 		Name:               "av",
 		AttestationServers: []vault.AttestationServer{{URL: AttestationServerURL}},
 		RequiredOIDs:       []vault.OidRequirement{{OID: OIDAppID, Value: appID}, {OID: OIDImageDigest, Value: digest}},
+		Measurements:       []vault.Measurement{{Tdx: tdx("1", "2")}},
 	}}
+}
+
+// tdx is a full TDX identity whose RTMR1 and RTMR2 repeat r1 and r2.
+func tdx(r1, r2 string) *vault.TdxMeasurement {
+	return &vault.TdxMeasurement{Mrtd: strings.Repeat("a", 96), Rtmr1: strings.Repeat(r1, 96), Rtmr2: strings.Repeat(r2, 96)}
+}
+
+// A TEE principal must pin full TDX runtime measurements: 4.1 and 4.2 are
+// asserted by the runtime itself, so without a pin any runtime could claim
+// them (Security, 2026-12-18).
+func TestCheckPolicyRefusesUnpinnedRuntime(t *testing.T) {
+	ctx := context.Background()
+	for name, ms := range map[string][]vault.Measurement{
+		"no measurement":    nil,
+		"empty measurement": {{}},
+		"sgx":               {{Mrenclave: strings.Repeat("e", 64)}},
+		"sgx beside tdx":    {{Tdx: tdx("1", "2")}, {Mrenclave: strings.Repeat("e", 64)}},
+		"empty rtmr2":       {{Tdx: &vault.TdxMeasurement{Mrtd: strings.Repeat("a", 96), Rtmr1: strings.Repeat("1", 96)}}},
+		"short mrtd":        {{Tdx: &vault.TdxMeasurement{Mrtd: "aa", Rtmr1: strings.Repeat("1", 96), Rtmr2: strings.Repeat("2", 96)}}},
+		"uppercase rtmr1":   {{Tdx: &vault.TdxMeasurement{Mrtd: strings.Repeat("a", 96), Rtmr1: strings.Repeat("A", 96), Rtmr2: strings.Repeat("2", 96)}}},
+	} {
+		p := tee(img)
+		p.Tee.Measurements = ms
+		pol := vault.NewF5DerivePolicy(testOwner(), *p.Tee, true)
+		m := stored(t, pol)
+		if err := CheckPolicy(ctx, []PolicyMember{m, m, m}, "h", expect(), 2); !errors.Is(err, ErrPolicy) {
+			t.Errorf("%s: got %v, want ErrPolicy", name, err)
+		}
+		// An unpinned older principal beside a pinned one is refused too.
+		two := vault.NewF5DerivePolicy(testOwner(), *tee(img).Tee, true)
+		two.Principals.Tees = append(two.Principals.Tees, p)
+		m = stored(t, two)
+		if err := CheckPolicy(ctx, []PolicyMember{m, m, m}, "h", expect(), 2); !errors.Is(err, ErrPolicy) {
+			t.Errorf("%s beside a pinned principal: got %v, want ErrPolicy", name, err)
+		}
+	}
 }
 
 func expect() Expect {

@@ -228,6 +228,9 @@ func (e Expect) checkTees(tees []vault.Principal) error {
 		if len(t.AttestationServers) != 1 || t.AttestationServers[0].URL != AttestationServerURL {
 			return fmt.Errorf("TEE principal %d names other attestation servers", i)
 		}
+		if err := tdxPinned(t.Measurements); err != nil {
+			return fmt.Errorf("TEE principal %d: %v", i, err)
+		}
 		if len(t.RequiredOIDs) != 2 {
 			return fmt.Errorf("TEE principal %d requires %d OIDs, want exactly 4.1 and 4.2", i, len(t.RequiredOIDs))
 		}
@@ -252,6 +255,29 @@ func (e Expect) checkTees(tees []vault.Principal) error {
 	}
 	if own == 0 {
 		return errors.New("no TEE principal is this release")
+	}
+	return nil
+}
+
+// tdxPinned requires a TEE principal to pin at least one runtime, and every
+// runtime it pins to be a full TDX identity: MRTD, RTMR1 and RTMR2, each 48
+// bytes in lowercase hex. OIDs 4.1 and 4.2 are asserted by the runtime in
+// its own certificate, so a principal without a measurement pin (or with an
+// SGX MRENCLAVE beside it) would let a runtime Privasys did not build claim
+// this verifier's identity and derive its F5 key (Security, 2026-12-18).
+func tdxPinned(ms []vault.Measurement) error {
+	if len(ms) == 0 {
+		return errors.New("pins no runtime measurement")
+	}
+	for j, m := range ms {
+		if m.Mrenclave != "" || m.Tdx == nil {
+			return fmt.Errorf("measurement %d is not a TDX identity", j)
+		}
+		for name, v := range map[string]string{"mrtd": m.Tdx.Mrtd, "rtmr1": m.Tdx.Rtmr1, "rtmr2": m.Tdx.Rtmr2} {
+			if b, err := hex.DecodeString(v); err != nil || len(b) != 48 || strings.ToLower(v) != v {
+				return fmt.Errorf("measurement %d has no 48-byte %s", j, name)
+			}
+		}
 	}
 	return nil
 }
