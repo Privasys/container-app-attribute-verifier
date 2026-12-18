@@ -90,28 +90,35 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      # Build-contract gate: the app MUST listen on the injected $PORT,
-      # serve its probe, and refuse work until configured.
+      # Build-contract gate: the app MUST listen on the injected $PORT and
+      # serve its probe. Since the F5 cut-off, a build off the platform
+      # reaches no vault, so it stays in its boot phase: only /health and the
+      # owner's /vault/genesis answer, everything else is 503, and it serves
+      # no key it could not take from the vault.
       - name: Build the image
         run: docker build -t av-smoke .
-      - name: Serve on the injected $PORT and stay frozen until configured
+      - name: Serve on the injected $PORT and stay in the boot phase without a vault
         run: |
           set -euo pipefail
           PORT=18080
           docker run -d --name av-smoke -e PORT=$PORT -p $PORT:$PORT av-smoke
           ok=0
           for _ in $(seq 1 20); do
-            if curl -fs "http://localhost:$PORT/health" | grep -q '"status"'; then ok=1; break; fi
+            if curl -fs "http://localhost:$PORT/health" | jq -e '.status == "starting"' > /dev/null; then ok=1; break; fi
             sleep 1
           done
           if [ "$ok" != "1" ]; then
-            echo "::error::The image did not serve /health on PORT=$PORT."; docker logs av-smoke || true; exit 1
+            echo "::error::The image did not serve its boot-phase /health on PORT=$PORT."; docker logs av-smoke || true; exit 1
           fi
-          test "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT/challenge")" = 503
-          curl -fsS "http://localhost:$PORT/.well-known/privasys-manifest" | jq -e '.tools | length > 0' > /dev/null
-          curl -fsS "http://localhost:$PORT/.well-known/jwks.json" | jq -e '.keys[0].alg == "ES256"' > /dev/null
+          for path in /challenge /status /.well-known/jwks.json /.well-known/privasys-manifest; do
+            code="$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT$path")"
+            if [ "$code" != 503 ]; then echo "::error::$path answered $code before the vault keys were up, want 503."; exit 1; fi
+          done
+          code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' "http://localhost:$PORT/vault/genesis")"
+          case "$code" in 400|401|403) ;; *) echo "::error::/vault/genesis answered $code to an empty approval."; exit 1;; esac
+          docker cp av-smoke:/privasys.json - | tar -xO | jq -e '.tools | length > 0' > /dev/null
           docker rm -f av-smoke > /dev/null 2>&1 || true
-          echo "✓ serves on \$PORT, publishes its key and manifest, frozen until configured"
+          echo "✓ serves on \$PORT, carries its manifest, and holds every route but /health and /vault/genesis until its vault keys are up"
 
   build:
     needs: smoke
