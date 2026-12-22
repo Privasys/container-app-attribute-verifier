@@ -5,3 +5,4 @@
 # so issuance stays off. A new vault group takes F5 traffic only after an
 # AV release that lists its build here.
 vault-v0.66.0 59f0e174c87eedccf12d7b39e20c351b82ce615f8081e94c1385651571dba143
+vault-v0.67.0 1c949cf0733cb694a2523c55d681ea0938be35614e057382c1b2900a5a4d42db
